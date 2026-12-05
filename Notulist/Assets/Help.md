@@ -1,0 +1,170 @@
+# Notulist: handleiding
+
+Notulist neemt een vergadering op, maakt er een transcriptie met sprekernamen van en schrijft daarna een samenvatting of een verslag als Word-document. Dat werkt voor vergaderingen in een ruimte (laptop met microfoon op tafel) en voor online vergaderingen (Teams, Zoom, Meet).
+
+Druk op F1 (of klik **?** rechtsboven) om deze handleiding te openen.
+
+## Snel aan de slag
+
+1. De eerste keer: klik rechtsboven op het tandwiel (**Instellingen**) en vul je Gemini API-sleutel in (zie *Instellingen*).
+2. Kies bovenaan de **vergaderreeks** (of *Geen reeks*), typ een **titel** en kies de **microfoon**.
+3. Test de microfoon één keer met **Testen** (zie *Microfoon testen*).
+4. Open **Voorbereiding**: vink de aanwezigen aan, kies de agenda en het vorig verslag, en kies *Samenvatting* of *Verslag*.
+5. Klik **Opname starten**. Duid tijdens de vergadering het agendapunt aan en neem notities.
+6. Klik **Stoppen en verwerken**. Na een paar minuten staan de transcriptie, het verslag en de acties klaar.
+7. **Open in Word** opent het document; **Kopieer tekst** zet het op het klembord.
+
+Laat de deelnemers altijd weten dat je opneemt.
+
+## Microfoon testen
+
+Klik **Testen** naast de microfoon. De test duurt ongeveer 12 seconden:
+
+- **Stilte** (3 s): Notulist meet de achtergrondruis.
+- **Spreken** (7 s): lees de zin op het scherm voor, op je gewone toon en afstand.
+- **Headset** (alleen bij een online vergadering): er klinkt 2 s een toon. Notulist meet of het computergeluid opgevangen wordt en hoeveel ervan in je microfoon lekt.
+
+Daarna zie je een oordeel (*Goed*, *Bruikbaar maar stil*, *Te luid*, *Veel achtergrondgeluid*, ...) met advies. Met **Opname beluisteren** hoor je hoe je klinkt.
+
+Notulist onthoudt het resultaat per microfoon en stemt er de opname op af:
+
+- een stille microfoon wordt tot 4x versterkt;
+- de drempel voor "er wordt gesproken" ligt tussen de ruis en je stem in (voor het knippen in stukken en de stiltewaarschuwing);
+- bij een online vergadering weet Notulist hoeveel headsetgeluid in de microfoon lekt, zodat dat niet als jouw stem telt.
+
+Het bolletje bij **Testen** is groen als de laatste test goed was, oranje als er iets aan te passen is. Test opnieuw als je een andere ruimte, opstelling of headset gebruikt. Doe de test op de plaats van de vergadering.
+
+Tips:
+
+- Te luid (afgekapt)? Zet het microfoonvolume lager: Windows-instellingen > Systeem > Geluid > Invoer.
+- Te stil of veel ruis? Zet de microfoon dichter bij de sprekers, midden op tafel, weg van de laptopventilator.
+
+## Vergaderreeksen
+
+Een reeks is een terugkerende vergadering (bv. *Teamoverleg*, *Kerkraad*). Per reeks onthoudt Notulist:
+
+- de deelnemers (en wie *niet verwacht* wordt),
+- de woordenlijst,
+- de keuze samenvatting of verslag,
+- het **sjabloon** (opbouw en stijl van het verslag),
+- de laatste vergadering.
+
+Kies je een reeks, dan staan het **verslag van de vorige keer** en de **open acties** al klaar. Met de knop **⋯** naast de reeks maak je een nieuwe reeks (die begint met de huidige deelnemers en woordenlijst), hernoem of verwijder je ze, of open je de laatste vergadering. Een reeks wijzigen kan vóór je een vergadering begint, en weer zodra de verwerking klaar is: kies je dan een andere reeks, dan begint meteen een nieuwe vergadering in die reeks (de afgewerkte vind je terug via *Vergadering openen*). Kies *Geen reeks* voor losse vergaderingen.
+
+## Voorbereiding
+
+- **Aanwezigen**: vink aan wie er is (ook later, als iemand binnenkomt). Wie niet aangevinkt is, staat in het verslag als verontschuldigd. **Naam toevoegen** voegt iemand toe.
+- Rechtsklik op een naam:
+  - **Niet verwacht**: de persoon blijft in de lijst, maar staat niet bij aanwezig of afwezig in het verslag.
+  - **Uit de lijst verwijderen**.
+- **Woordenlijst**: namen, systemen, vakjargon, één per regel. Notulist schrijft ze precies zo, ook als ze anders klinken. Dit maakt het grootste verschil in kwaliteit.
+- **Documenten**:
+  - **Agenda**: de agendapunten verschijnen links en het verslag volgt ze.
+  - **Vorig verslag**: de deelnemers worden overgenomen; het verslag neemt de stijl over en geeft de opvolging van de actiepunten.
+  - **Sjabloon**: een voorbeeld van hoe het verslag eruit moet zien (koppen, vaste onderdelen); bij een reeks wordt het onthouden.
+- **Na afloop**: *Samenvatting* (kernpunten, beslissingen, acties) of *Verslag* (notulen volgens de agenda). **Geschreven door**: Gemini of Claude.
+
+## Tijdens de vergadering
+
+- **Agenda**: dubbelklik op het punt dat besproken wordt, of druk **F8** (volgend punt). Je notities krijgen een kopje en het verslag zet alles bij het juiste punt.
+- **Mijn notities**: wat je hier typt, is voor het verslag betrouwbaarder dan de transcriptie. **Alt+T** voegt het tijdstip in.
+- **Pauze** (Ctrl+Shift+P): wat dan gezegd wordt, komt niet in de opname.
+- **Live**: de transcriptie verschijnt per 15 à 30 seconden.
+
+### Bewaking van de opname
+
+Naast de timer staan niveaumeters: **Mic** (microfoon) en **PC** (computergeluid, bij online vergaderingen). Notulist waarschuwt in de statusbalk, en de knop op de taakbalk knippert, als:
+
+- de microfoon geen signaal geeft (gedempt of losgekoppeld);
+- in een ruimte 30 s geen spraak binnenkomt (verkeerde microfoon?);
+- bij een online vergadering 30 s geen computergeluid binnenkomt terwijl jij ook niet spreekt.
+
+Komt er helemaal geen geluid meer binnen (slaapstand, microfoon uitgetrokken), dan start Notulist de opname vanzelf opnieuw.
+
+## Online vergaderingen
+
+- Vink **Ook computergeluid (online vergadering)** aan. Notulist neemt dan ook op wat de computer afspeelt, ook via een headset.
+- Vul **Jouw naam** in. Wat via je microfoon komt, ben jij; wat via de computer komt, is iemand anders. Dat maakt de sprekernamen veel betrouwbaarder.
+- Gebruik een headset: met luidsprekers vangt de microfoon de anderen nog eens op.
+- Doe de microfoontest met *Ook de headset testen* aangevinkt.
+
+## Na afloop
+
+- **Stoppen en verwerken** (Ctrl+Shift+S) maakt de transcriptie met sprekernamen en daarna de samenvatting of het verslag. Voor een uur vergadering duurt dat enkele minuten.
+- **Maak samenvatting** / **Maak verslag** maakt het andere document, of maakt het opnieuw (bv. na een verbetering van de transcriptie).
+- **Nieuwe vergadering** maakt alles leeg voor de volgende keer; bij een reeks staan dan het nieuwe vorig verslag en de open acties klaar.
+
+### Acties en beslissingen
+
+Het tabblad **Acties** toont na het verslag alle actiepunten (wie, wat, tegen wanneer, status) en beslissingen. Je kunt ze aanpassen, toevoegen (**+ Actie**, **+ Beslissing**) of weghalen. **Opnieuw ophalen uit het verslag** haalt ze opnieuw op; wat je zelf aanpaste, blijft staan.
+
+Open acties gaan mee naar de volgende vergadering van de reeks. Het nieuwe verslag geeft dan per actie de stand van zaken (afgerond, lopend, niet besproken).
+
+### Transcriptie verbeteren
+
+In het tabblad **Transcriptie**:
+
+- **▶** voor een regel speelt de opname vanaf dat moment af, om een twijfelachtige passage na te luisteren. **Stop afspelen** staat onderaan. Tijdens de opname kan dat alleen in pauze.
+- **Bewerken**: verbeter de tekst en klik **Bewaren**.
+- **Sprekers hernoemen…**: zet alle spreekbeurten van een naam op een andere naam, bv. *Onbekend* → *Bert*.
+- **Opnieuw transcriberen**: maakt de transcriptie opnieuw met de huidige aanwezigen en woordenlijst.
+
+Klik daarna **Maak verslag opnieuw**. De vorige transcriptie blijft bewaard als `transcriptie.vorige.md`.
+
+## Een eerdere vergadering openen
+
+Bij Voorbereiding > **Vergadering openen** kies je een recente vergadering of een andere map. Je kunt dan de transcriptie verbeteren, naluisteren, de acties aanpassen en het verslag opnieuw maken.
+
+**Opname transcriberen…** maakt een vergadering van een bestaand audiobestand (wav, mp3, m4a).
+
+## Instellingen
+
+Klik rechtsboven op het tandwiel of druk **Ctrl+,**. Wijzigingen gelden pas na **Bewaren**.
+
+| Onderdeel | Wat je instelt |
+|---|---|
+| API-sleutels | De Gemini-sleutel (nodig voor de transcriptie) en de Anthropic-sleutel (alleen als Claude schrijft). Plak een nieuwe sleutel en klik **Testen** om na te gaan of hij werkt. Een bewaarde sleutel wordt nooit getoond; Notulist bewaart hem als Windows-omgevingsvariabele van jouw gebruiker, niet in een bestand. |
+| Opname | Je voorkeursmicrofoon, of computergeluid standaard mee opgenomen wordt, *Jouw naam*, en na hoeveel seconden stilte Notulist waarschuwt. |
+| Taal | De taal van de vergadering (Nederlands Vlaanderen of Nederland, Engels, Frans, Duits of meertalig) en de taal van de samenvatting, het verslag en de acties. De transcriptie blijft altijd in de gesproken taal. |
+| Samenvatting en verslag | Gemini of Claude als schrijver, het Claude-model en hoe grondig Claude nadenkt, en de Gemini-modellen voor de transcriptie en het verslag. Een nieuwer model kun je zelf intypen. |
+| Opslag en netwerk | De map voor je vergaderingen en hoe lang de verwerking zonder internet wacht. |
+
+De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzigen; Notulist onthoudt je laatste keuze.
+
+## Problemen
+
+- **Crash of stroom weg tijdens de opname**: bij de volgende start stelt Notulist voor om verder op te nemen of de vergadering te verwerken. Wat opgenomen was, is bewaard.
+- **Geen internet**: de opname loopt gewoon door. De live-stukken wachten en worden vanzelf verstuurd als de verbinding terug is. Ook het verslag wacht (standaard tot 15 minuten; in te stellen bij Instellingen).
+- **Geen of een verkeerde API-sleutel**: open Instellingen, plak de sleutel en klik **Testen**.
+- **Mislukte stukken opnieuw**: verschijnt als een stuk niet verwerkt kon worden; klik erop om het opnieuw te proberen.
+- **Sprekernamen kloppen niet**: vink de juiste aanwezigen aan, gebruik bij online vergaderingen *Jouw naam*, en gebruik *Sprekers hernoemen…*.
+- **Woorden fout geschreven**: zet ze in de woordenlijst; daarna *Opnieuw transcriberen* of het verslag opnieuw maken.
+
+## Sneltoetsen
+
+| Toets | Wat |
+|---|---|
+| F1 | Deze handleiding |
+| Ctrl+, | Instellingen |
+| Ctrl+Shift+S | Opname starten / stoppen |
+| Ctrl+Shift+P | Pauze / hervatten |
+| F8 | Volgend agendapunt |
+| Alt+T | Tijdstip in de notities |
+
+## Waar staat wat
+
+| Wat | Waar |
+|---|---|
+| Vergaderingen | Documenten\Notulist\<datum tijd titel>\ (of de map uit Instellingen) |
+| Verslag, samenvatting | verslag - <titel>.docx, samenvatting - <titel>.docx |
+| Transcriptie, notities | transcriptie.md, notities.md |
+| Acties | acties.md, acties.json |
+| Opname | opname.wav en de map stukken |
+| Instellingen | %LOCALAPPDATA%\Notulist\config.json |
+| Logboek | %LOCALAPPDATA%\Notulist\notulist.log |
+
+## Privacy en kosten
+
+- De audio gaat naar Google Gemini. Zet facturering aan op je Google-project: in het gratis abonnement gebruikt Google je audio om zijn producten te verbeteren. Ga na of het beleid van je werkgever dit toelaat.
+- Schrijft Claude het verslag, dan gaat de tekst (geen audio) naar Anthropic, dat API-gegevens niet gebruikt om modellen te trainen.
+- Kosten: ongeveer €0,15 tot €0,50 per uur vergadering.

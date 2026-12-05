@@ -1,0 +1,228 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json.Nodes;
+using Anthropic;
+using Anthropic.Exceptions;
+using Anthropic.Models.Beta.Messages;
+
+namespace Notulist;
+
+public class AiException(string message, bool transient = false) : Exception(message)
+{
+    /// <summary>Netwerkfout, time-out of tijdelijke serverfout (429/5xx): later opnieuw proberen heeft zin.</summary>
+    public bool Transient { get; } = transient;
+
+    public static bool IsTransient(Exception e) =>
+        e is AiException { Transient: true } or HttpRequestException or TaskCanceledException ||
+        e.InnerException is { } i && IsTransient(i);
+}
+
+/// <summary>Google Gemini via REST (generateContent).</summary>
+public static class Gemini
+{
+    static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    public static bool Fake => Environment.GetEnvironmentVariable("NOTULIST_FAKE") == "1";
+    /// <summary>Alleen voor tests (testmodus): doen alsof Gemini onbereikbaar is.</summary>
+    public static volatile bool FakeOffline;
+
+    public static JsonObject Text(string t) => new() { ["text"] = t };
+
+    public static JsonObject Audio(byte[] wav) =>
+        new() { ["inlineData"] = new JsonObject { ["mimeType"] = "audio/wav", ["data"] = Convert.ToBase64String(wav) } };
+
+    public static async Task<string> Generate(string model, JsonArray parts, double temperature = 0, int? thinking = null,
+                                              int timeoutSec = 240, int maxTokens = 8192, int attempts = 4,
+                                              CancellationToken ct = default, bool json = false, string? fake = null)
+    {
+        if (Fake)
+        {
+            await Task.Delay(300, ct);
+            if (FakeOffline) throw new AiException("Netwerkfout of time-out: (testmodus, offline)", true);
+            if (fake != null) return fake;
+            return parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
+                ? "Onbekend: (testmodus) tekst."
+                : "### Kernpunten\n- (testmodus)";
+        }
+        var key = Keys.Gemini ?? throw new AiException("Geen Gemini API-sleutel. Vul hem in bij Instellingen.");
+        bool transient = false;
+        var gen = new JsonObject { ["temperature"] = temperature, ["maxOutputTokens"] = maxTokens };
+        if (thinking is int tb) gen["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = tb };
+        if (json) gen["responseMimeType"] = "application/json";
+        var body = new JsonObject
+        {
+            ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = parts.DeepClone() }),
+            ["generationConfig"] = gen,
+        }.ToJsonString();
+        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
+        string last = "";
+        for (int attempt = 0; attempt < attempts; attempt++)
+        {
+            bool retry = attempt < attempts - 1;
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            };
+            req.Headers.Add("x-goog-api-key", key);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+            try
+            {
+                using var resp = await Http.SendAsync(req, cts.Token);
+                var txt = await resp.Content.ReadAsStringAsync(cts.Token);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    last = $"HTTP {(int)resp.StatusCode}: {Trunc(txt, 300)}";
+                    transient = resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError
+                            or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+                    if (retry && resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError
+                            or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)
+                    {
+                        Log.Write($"{model}: {Trunc(last, 100)} - nieuwe poging");
+                        await Task.Delay(TimeSpan.FromSeconds(3 * (attempt + 1) * (attempt + 1)), ct);
+                        continue;
+                    }
+                    throw new AiException(last, transient);
+                }
+                var data = JsonNode.Parse(txt)!;
+                var cand = data["candidates"]?[0]
+                           ?? throw new AiException($"Geen antwoord van {model}: {Trunc(data["promptFeedback"]?.ToJsonString() ?? txt, 300)}");
+                var sb = new StringBuilder();
+                foreach (var p in cand["content"]?["parts"]?.AsArray() ?? new JsonArray())
+                    if (p?["thought"]?.GetValue<bool>() != true)
+                        sb.Append(p?["text"]?.GetValue<string>() ?? "");
+                if (cand["finishReason"]?.GetValue<string>() == "MAX_TOKENS")
+                    Log.Write($"{model}: antwoord afgekapt, herhalingen verwijderd");
+                return Util.Dedupe(sb.ToString().Trim());
+            }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+            {
+                last = "Netwerkfout of time-out: " + e.Message;
+                transient = true;
+                if (!retry) throw new AiException(last, true);
+                Log.Write($"{model}: {Trunc(last, 100)} - nieuwe poging");
+                await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), ct);
+            }
+        }
+        throw new AiException(last, transient);
+    }
+
+    static string Trunc(string s, int n) => s.Length <= n ? s : s[..n];
+
+    /// <summary>Sleutel nakijken met een lichte aanvraag (lijst van modellen). null = goed, anders de fout.</summary>
+    public static Task<string?> CheckKey(string key) =>
+        KeyCheck.Run(Fake, "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+                     r => r.Headers.Add("x-goog-api-key", key));
+}
+
+static class KeyCheck
+{
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+
+    public static async Task<string?> Run(bool fake, string url, Action<HttpRequestMessage> auth)
+    {
+        if (fake)
+        {
+            await Task.Delay(200);
+            return null;
+        }
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            auth(req);
+            using var resp = await Http.SendAsync(req);
+            if (resp.IsSuccessStatusCode) return null;
+            return (int)resp.StatusCode switch
+            {
+                400 or 401 or 403 => "de sleutel wordt geweigerd (ongeldig of ingetrokken)",
+                429 => "te veel aanvragen of tegoed op; de sleutel zelf lijkt wel geldig",
+                _ => $"HTTP {(int)resp.StatusCode}",
+            };
+        }
+        catch (Exception e) { return "geen verbinding: " + e.Message; }
+    }
+}
+
+/// <summary>Claude (Anthropic) schrijft de samenvatting of het verslag.</summary>
+public static class Claude
+{
+    public static string? Unavailable() =>
+        Keys.Anthropic is null ? "Geen Anthropic API-sleutel (ANTHROPIC_API_KEY). Vul hem in bij Instellingen." : null;
+
+    public static Task<string?> CheckKey(string key) =>
+        KeyCheck.Run(Gemini.Fake, "https://api.anthropic.com/v1/models?limit=1", r =>
+        {
+            r.Headers.Add("x-api-key", key);
+            r.Headers.Add("anthropic-version", "2023-06-01");
+        });
+
+    public static async Task<string> Write(string prompt, CancellationToken ct = default)
+    {
+        var model = Config.Str("claude_model");
+        if (Gemini.Fake)
+        {
+            await Task.Delay(300, ct);
+            return "### Kernpunten\n- (testmodus, Claude)";
+        }
+        if (Unavailable() is string reason) throw new AiException(reason);
+        var client = new AnthropicClient { ApiKey = Keys.Anthropic!, MaxRetries = 4, Timeout = TimeSpan.FromMinutes(15) };
+        var p = new MessageCreateParams
+        {
+            Model = model,
+            MaxTokens = 64000,
+            OutputConfig = new BetaOutputConfig { Effort = EffortFrom(Config.Str("claude_effort")) },
+            Betas = ["server-side-fallback-2026-07-01"],
+            // weigert het model (veiligheidsfilter), dan neemt een ander Claude-model het over
+            Fallbacks = new Default(),
+            Messages = [new BetaUserMessageParam { Content = prompt }],
+        };
+        var sb = new StringBuilder();
+        string? stop = null;
+        long inTok = 0, outTok = 0;
+        try
+        {
+            await foreach (var ev in client.Beta.Messages.CreateStreaming(p, ct))
+            {
+                if (ev.TryPickContentBlockDelta(out var d) && d.Delta.TryPickText(out var t))
+                    sb.Append(t.Text);
+                else if (ev.TryPickStart(out var s))
+                    inTok = s.Message.Usage.InputTokens;
+                else if (ev.TryPickDelta(out var md))
+                {
+                    stop = md.Delta.StopReason?.ToString();
+                    outTok = md.Usage.OutputTokens;
+                }
+            }
+        }
+        catch (AnthropicApiException e)
+        {
+            throw new AiException($"Claude: {e.Message}");
+        }
+        catch (HttpRequestException e)
+        {
+            throw new AiException("Claude: netwerkfout of time-out: " + e.Message, true);
+        }
+        if (stop is not null && stop.Contains("refusal", StringComparison.OrdinalIgnoreCase))
+            throw new AiException("Claude weigerde dit document te schrijven.");
+        if (stop is not null && stop.Contains("max_tokens", StringComparison.OrdinalIgnoreCase))
+            Log.Write($"{model}: antwoord afgekapt (max_tokens)");
+        Log.Write($"{model}: {inTok} tokens in, {outTok} uit");
+        return sb.ToString().Trim();
+    }
+
+    static Effort EffortFrom(string s) => s switch
+    {
+        "low" => Effort.Low,
+        "medium" => Effort.Medium,
+        "xhigh" => Effort.Xhigh,
+        "max" => Effort.Max,
+        _ => Effort.High,
+    };
+}
+
+public static class Writer
+{
+    public static bool IsClaude => Config.Str("writer") == "claude";
+
+    public static string Label => IsClaude ? $"Claude ({Config.Str("claude_model")})" : $"Gemini ({Config.Str("summary_model")})";
+}

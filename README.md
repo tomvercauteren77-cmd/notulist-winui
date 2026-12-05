@@ -1,0 +1,121 @@
+# Notulist (WinUI 3)
+
+Windows-app (C#, WinUI 3) die een vergadering opneemt, in een ruimte of online, en er met Google Gemini een
+transcriptie met sprekernamen van maakt, en daarna een samenvatting of verslag (Gemini of Claude) als Word-document.
+De gebruikershandleiding staat in `Notulist\Assets\Help.md` (in de app: Help of F1); installatie en API-sleutels in
+`installer\LEESMIJ.txt`.
+
+## Online vergaderingen (vanaf 2.1)
+
+Vink **Ook computergeluid (online vergadering)** aan naast de microfoon. Notulist neemt dan ook op wat de computer
+afspeelt (de andere deelnemers in Teams, Zoom, Meet ...), ook als dat via een headset gaat, en mengt dat met de
+microfoon. Het geluid wordt opgevangen op alle actieve afspeelapparaten (WASAPI-loopback); een headset die pas tijdens
+het gesprek verbindt of omschakelt, wordt binnen enkele seconden mee opgenomen. Gebruik het met een headset: met
+luidsprekers vangt de microfoon de anderen nog eens op (dubbel geluid). Laat de deelnemers weten dat je opneemt.
+
+Vul ook **Jouw naam** in (verschijnt naast het vinkje). Notulist houdt per 100 ms bij welk kanaal spraak geeft (eigen
+microfoon, computer, beide) en geeft die tijdlijn mee aan Gemini: wat via de microfoon komt, is altijd jij; wat via de
+computer komt, nooit. Dat maakt de sprekernamen veel betrouwbaarder dan alleen stemvoorbeelden. De tijdlijn staat per
+stuk in `stukken\<nr>.kanaal.txt`, de verdeling per stuk in het logboek (vanaf 2.2).
+
+## Niet verwacht (vanaf 2.3)
+
+Rechtsklik op een naam bij Aanwezigen > **Niet verwacht (niet in het verslag)**. De naam (en het stemvoorbeeld) blijft
+in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als dezelfde lijst dient voor verschillende
+vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
+aanwezig heft het ook op.
+
+## Nieuw in 2.6
+
+- **Handleiding**: knop *Help* of **F1** opent `Notulist\Assets\Help.md` in een eigen venster (ook *Openen in Word*).
+  Pas bij nieuwe functies ook die handleiding aan. Tabellen in markdown worden nu als raster getoond (ook in verslagen).
+- **Microfoon testen** (knop *Testen* naast de microfoon): 3 s stilte, 7 s een zin voorlezen, en optioneel 2 s een toon
+  (headset: wordt het computergeluid opgevangen, hoeveel lekt er in de microfoon). Oordeel met advies, terugluisteren.
+  Per microfoon bewaard in `config.json` › `mic_calibration` en toegepast: digitale versterking (1-4x, doel RMS 0,08),
+  spraakdrempel tussen ruis en stem (knippen, stiltewaarschuwing, kanaalherkenning) en de lekverhouding van de headset.
+  Een mislukte test (geen spraak, gedempte microfoon) wordt niet bewaard. Bolletje bij *Testen*: groen = goed, oranje = aanpassen.
+- **2.6.4**: de titelbalk volgt licht/donker van Windows. Na het verwerken kan je de *Vergaderreeks* (en ⋯) weer kiezen;
+  een andere reeks begint dan meteen een nieuwe vergadering (de afgewerkte blijft bewaard, zie *Vergadering openen*).
+- **2.7.0 Instellingen** (tandwiel rechtsboven of **Ctrl+,**; `MainWindow.Settings.cs`): API-sleutels (invullen, testen,
+  verwijderen; bewaard als gebruikersomgevingsvariabele, nooit getoond), voorkeursmicrofoon, computergeluid, eigen naam,
+  stiltewaarschuwing, **taal** van de vergadering (`language`: nl-BE, nl-NL, en, fr, de, multi) en van samenvatting/verslag
+  (`output_language`, leeg = zelfde), schrijver, Claude-model en -denkniveau, Gemini-modellen, opslagmap en wachttijd zonder
+  internet. Help en Instellingen zijn nu icoonknoppen die altijd rechts zichtbaar blijven.
+
+## Nieuw in 2.5
+
+- **Vergaderreeksen**: keuzelijst *Vergaderreeks* bovenaan, met ⋯ voor nieuw/hernoemen/verwijderen. Per reeks
+  (in `config.json` onder `series`): deelnemers, *niet verwacht*, woordenlijst, samenvatting/verslag, een **sjabloon**
+  (Voorbereiding › Documenten › Sjabloon: opbouw en stijl van het verslag) en de laatste vergadering. Kies je de reeks,
+  dan staan het vorig verslag en de open acties van de vorige keer klaar. Zonder reeks werkt alles zoals voorheen.
+- **Acties en beslissingen** (tabblad *Acties*): na het verslag of de samenvatting haalt Gemini Flash ze eruit als
+  JSON (`acties.json`, leesbaar in `acties.md`): wie, wat, tegen wanneer, status (open/lopend/afgerond). Aanpassen kan
+  in de tabel; eigen aanpassingen blijven staan bij *Opnieuw ophalen*. Open acties gaan naar de volgende vergadering
+  van de reeks; het verslag geeft er de stand van zaken van.
+- **Bewaking van de opname**: niveaumeters *Mic* en *PC*; een waarschuwing (en knipperende taakbalk, geen geluid)
+  als de microfoon `silence_warn_seconds` (30) geen signaal geeft, in de ruimte geen spraak opvangt, of als bij een
+  online vergadering het computergeluid zwijgt terwijl jij ook niet spreekt. Komt er 3 s helemaal geen audio
+  (slaapstand, losgekoppeld), dan start de opname vanzelf opnieuw.
+- **Herstel**: elk stuk staat met zijn metagegevens (`stukken\<nr>.json`) op schijf en `info.json` heeft een
+  `status` (*opname*/*gestopt*). Na een crash stelt Notulist voor om verder op te nemen of te verwerken.
+  Netwerkfouten: live-stukken blijven in de wachtrij en worden opnieuw verstuurd; de eindverwerking wacht tot
+  `network_wait_seconds` (900) op de verbinding voor ze de live-tekst gebruikt.
+- **Vergadering openen**: recente vergaderingen of een andere map. Transcriptie *Bewerken*, *Sprekers hernoemen…*
+  (bv. Onbekend → Bert), *Opnieuw transcriberen*, en het verslag opnieuw maken. De vorige transcriptie blijft als
+  `transcriptie.vorige.md`.
+- **Naluisteren**: ▶ voor elke regel in de transcriptie en het live-tabblad speelt de opname vanaf dat moment
+  (2 s ervoor). De tijd per regel van de eindtranscriptie is een schatting (koppeling met de live-stukken van
+  15-30 s). Tijdens de opname kan dat alleen in pauze.
+
+## Installeren op een andere laptop
+
+`dist\Notulist-<versie>-win-x64.zip` uitpakken en **`install.cmd`** dubbelklikken. Python of .NET zijn niet nodig:
+.NET 9 en de Windows App SDK zitten in het pakket. Geen beheerdersrechten nodig. Zie `installer\LEESMIJ.txt`.
+
+## Bouwen
+
+Vereist: .NET 9 SDK (Windows).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1          # x64-zip in dist\
+powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Arm64   # ook een ARM64-zip
+```
+
+Versie: `<Version>` in `Notulist\Notulist.csproj`. Het build-script kopieert `Notulist.pri` en de `.xbf`-bestanden zelf
+naar de publicatie: `dotnet publish` laat die bij een WinUI-app zonder MSIX weg, en dan start het venster niet.
+
+Kerntest zonder venster (testmodus, geen echte AI-aanroepen; ook de Claude-aanvraag tegen een lokale nepserver):
+
+```powershell
+$env:NOTULIST_FAKE='1'; $env:NOTULIST_CONFIG="$env:TEMP\nt\config.json"; $env:NOTULIST_DATA="$env:TEMP\nt\data"
+dotnet run --project CoreTest -- "$env:TEMP\nt"
+```
+
+## Opbouw
+
+| Bestand | Inhoud |
+|---|---|
+| `Notulist\MainWindow.xaml(.cs)` | het venster: opnameband, voorbereiding (aanwezigen, woordenlijst, documenten, na afloop), agenda, notities, tabbladen Live/Transcriptie/Samenvatting/Verslag |
+| `Notulist\Render.cs` | markdown en live-tekst tonen in een RichTextBlock |
+| `Notulist\Core\Meeting.cs` | één vergadering: live stukken, eindtranscriptie, samenvatting/verslag, map en `info.json` |
+| `Notulist\Core\Ai.cs` | Gemini (REST via HttpClient) en Claude (officiële Anthropic C#-SDK, streaming, `fallbacks: default`) |
+| `Notulist\Core\Prompts.cs` | opdrachten, deelnemers en agendapunten uit documenten, stemvoorbeelden |
+| `Notulist\Core\DocxIO.cs` | .docx lezen en markdown naar .docx schrijven (zonder extra pakketten) |
+| `Notulist\Audio\WaveIn.cs` | microfoon via winmm (16 kHz mono) en het knippen op stiltes |
+| `Notulist\Audio\SystemAudio.cs` | computergeluid via WASAPI-loopback (NAudio), naar 16 kHz mono, gemengd bij de microfoon |
+| `Notulist\Core\Actions.cs` | acties en beslissingen: ophalen, samenvoegen, meenemen, `acties.json`/`acties.md` |
+| `Notulist\Core\Series.cs` | vergaderreeksen en instellingen per reeks |
+| `Notulist\Core\Timing.cs` | tijd per regel van de transcriptie schatten (naluisteren) |
+| `Notulist\Audio\Monitor.cs` | kanaalbewaking (stilte, geen signaal) en afspelen |
+| `Notulist\Core\Config.cs` | `%LOCALAPPDATA%\Notulist\config.json`, sleutels, logboek |
+| `Notulist\Core\Language.cs` | taal van de vergadering en van samenvatting/verslag |
+| `Notulist\MainWindow.Settings.cs` | instellingenvenster |
+
+Pakketten: `Microsoft.WindowsAppSDK.WinUI`, `Microsoft.Windows.SDK.BuildTools`, `Anthropic`, `NAudio.Wasapi`.
+
+## Instellingen en tests
+
+- Instellingen in `%LOCALAPPDATA%\Notulist\config.json`, logboek in `%LOCALAPPDATA%\Notulist\notulist.log`.
+- Omgevingsvariabelen voor tests: `NOTULIST_FAKE=1` (geen AI-aanroepen), `NOTULIST_CONFIG`, `NOTULIST_DATA`,
+  `NOTULIST_DEMO="agenda.docx;vorig_verslag.docx"`. Met `NOTULIST_CONFIG` bewaart *Instellingen* sleutels alleen in
+  het proces (en leest het geen sleutels uit de Windows-omgeving), zodat tests de echte sleutels nooit overschrijven.

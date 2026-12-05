@@ -1,0 +1,331 @@
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Notulist;
+
+/// <summary>Opdrachten voor Gemini en Claude.</summary>
+public static class Prompts
+{
+    static string Vocab(string participants, string glossary)
+    {
+        var s = "";
+        if (Util.Names(participants).Count > 0)
+            s += "\nDeelnemers: " + string.Join(", ", Util.Names(participants)) + ".";
+        if (Util.Names(glossary).Count > 0)
+            s += "\nWoordenlijst: schrijf deze woorden ALTIJD precies zo (zelfde hoofdletters, geen apostrof of andere " +
+                 "spelling), ook als ze klinken als een gewoon woord of een andere schrijfwijze: " +
+                 string.Join(", ", Util.Names(glossary)) + ".";
+        return s;
+    }
+
+    /// <summary>
+    /// Tijdlijn van de kanalen (online vergadering) uit één teken per 100 ms: 'm' eigen microfoon, 's' computer,
+    /// 'b' beide, '-' stil, '?' onbekend. Korte haperingen (&lt; 0,5 s) worden gladgestreken; vakken van minstens
+    /// 0,5 s, aaneengesloten, in mm:ss vanaf het begin van het fragment.
+    /// </summary>
+    public static string ChannelTimeline(string tags, string own)
+    {
+        if (string.IsNullOrEmpty(tags)) return "";
+        // meerderheid in een venster van 5 frames (0,5 s)
+        var sm = new char[tags.Length];
+        for (int i = 0; i < tags.Length; i++)
+        {
+            var win = tags.Substring(Math.Max(0, i - 2), Math.Min(tags.Length, i + 3) - Math.Max(0, i - 2));
+            sm[i] = win.GroupBy(ch => ch).OrderByDescending(gr => gr.Count()).ThenBy(gr => gr.Key == tags[i] ? 0 : 1).First().Key;
+        }
+        var runs = new List<(int Start, int End, char Tag)>();
+        for (int i = 0; i < sm.Length;)
+        {
+            int j = i;
+            while (j < sm.Length && sm[j] == sm[i]) j++;
+            if (j - i >= 5 && sm[i] is 'm' or 's' or 'b')
+            {
+                if (runs.Count > 0 && runs[^1].Tag == sm[i] && i - runs[^1].End <= 5) runs[^1] = (runs[^1].Start, j, sm[i]);
+                else runs.Add((i, j, sm[i]));
+            }
+            i = j;
+        }
+        if (runs.Count == 0) return "";
+        string Name(char t) => t switch
+        {
+            'm' => $"eigen microfoon ({own})",
+            's' => "via de computer (online deelnemer)",
+            _ => $"beide tegelijk ({own} en een online deelnemer)",
+        };
+        static string T(int f) => $"{f / 600:00}:{f / 10 % 60:00}";
+        return string.Join("\n", runs.Select(r => $"[{T(r.Start)}–{T(r.End)}] {Name(r.Tag)}"));
+    }
+
+    public static JsonArray TranscribeParts(byte[] wav, string participants, string glossary,
+                                            IReadOnlyDictionary<string, byte[]> voices, string context = "", bool labels = true,
+                                            string? channels = null, string ownName = "")
+    {
+        string task;
+        var own = ownName.Trim() != "" ? ownName.Trim() : "de gebruiker";
+        var timeline = labels && channels != null ? ChannelTimeline(channels, own) : "";
+        if (labels)
+        {
+            task = Language.TranscribeIntro() +
+                   "Zet bij elke sprekerwissel de naam van de spreker gevolgd door een dubbelpunt (\"Naam: ...\"). ";
+            if (channels != null)
+                task += $"Dit is een online vergadering. {own} spreekt via de eigen microfoon; alle anderen komen binnen via " +
+                        $"de computer. Wat via de eigen microfoon komt, is ALTIJD {own}. Wat via de computer komt, is NOOIT {own}, " +
+                        "maar een van de andere deelnemers. " +
+                        (timeline != "" ? "De tijdlijn hieronder zegt per tijdsvak (vanaf het begin van het fragment) welk kanaal " +
+                                          "geluid gaf; volg ze voor elke sprekerwissel. "
+                                        : $"In dit fragment sprak niemand via de eigen microfoon: {own} komt er dus niet in voor. ") +
+                        (ownName.Trim() == "" ? "Herken aan het stemvoorbeeld of de context welke deelnemer de gebruiker is. " : "");
+            task += voices.Count > 0
+                ? "Gebruik de stemvoorbeelden hierboven om te bepalen wie spreekt: vergelijk toonhoogte, klank en " +
+                  "spreektempo. Gebruik daarnaast de context (wie wordt aangesproken, wie antwoordt). "
+                : "Leid de naam af uit de context (wie wordt aangesproken, wie antwoordt, wie wat zegt te zullen doen). ";
+            task += "Weet je niet wie spreekt, schrijf dan \"Onbekend:\". " +
+                    "Begin elke spreekbeurt op een nieuwe regel, in de vorm Naam: tekst. Geen vet, geen opsommingstekens, geen kopjes. ";
+        }
+        else
+        {
+            task = Language.TranscribeIntro() +
+                   "Geen sprekerlabels. Begin een nieuwe regel bij elke nieuwe spreker. ";
+        }
+        task += "Geen tijdstempels, geen commentaar; niets toevoegen, samenvatten of verbeteren. Spreken twee mensen " +
+                "tegelijk, schrijf beide uit. Bevat het fragment geen verstaanbare spraak, antwoord dan met precies: [stilte]";
+        if (!Language.Meeting.Code.StartsWith("nl"))
+            task += "\nDe markeringen \"Onbekend:\" en \"[stilte]\" schrijf je altijd precies zo, in het Nederlands, ook in een anderstalige vergadering.";
+        task += Vocab(participants, glossary);
+        if (timeline != "")
+            task += "\n\nTijdlijn van de kanalen in dit fragment:\n" + timeline;
+        if (context != "")
+            task += "\n\nVoorafgaande tekst (alleen context, NIET herhalen):\n\"…" + context + "\"";
+        var parts = new JsonArray();
+        if (voices.Count > 0)
+        {
+            parts.Add(Gemini.Text("Hieronder eerst korte stemvoorbeelden van de deelnemers, daarna het fragment."));
+            foreach (var (name, v) in voices)
+            {
+                parts.Add(Gemini.Text($"Stemvoorbeeld van {name}:"));
+                parts.Add(Gemini.Audio(v));
+            }
+        }
+        parts.Add(Gemini.Text(task));
+        parts.Add(Gemini.Text("FRAGMENT:"));
+        parts.Add(Gemini.Audio(wav));
+        return parts;
+    }
+
+    static string CommonRules => $"""
+        Regels:
+        - Gebruik alleen informatie uit de transcriptie, de notities en de bijgevoegde documenten; verzin niets. Twijfel je, zet er "(?)" achter.
+        - Sprekerlabels in de transcriptie kunnen fout zijn. Leid af wie een taak krijgt uit wat er gezegd wordt ("Sofie, kun jij…",
+          de samenvatting door de voorzitter) en uit de notities.
+        - De eigen notities van de gebruiker zijn betrouwbaar: neem elk punt eruit op en gebruik ze om namen, beslissingen en
+          actiepunten te controleren. Staat een notitie in tegenspraak met de transcriptie, vermeld dan beide.
+        - Wees volledig in de details: getallen, bedragen, data, tijdstippen, plaatsen/zalen, inzet, voorwaarden.
+        - Gebruik de juiste schrijfwijze van namen en vakjargon. {Language.WriteRule()}
+        """;
+
+    static string Header(Meeting m)
+    {
+        var s = $"Titel: {m.Title}\nDatum: {m.Created:dd-MM-yyyy}\n" +
+                $"Aanwezig: {(Util.Names(m.Participants) is { Count: > 0 } p ? string.Join(", ", p) : "(niet opgegeven)")}\n";
+        if (m.Absent.Count > 0)
+            s += $"Verontschuldigd / afwezig: {string.Join(", ", m.Absent)}\n";
+        if (Util.Names(m.Glossary).Count > 0)
+            s += $"Woordenlijst: {string.Join(", ", Util.Names(m.Glossary))}\n";
+        var marks = m.AgendaMarks;
+        if (marks.Count > 0)
+            s += "Tijdlijn van de agendapunten (door de gebruiker aangeduid tijdens de vergadering; tijd = positie in de " +
+                 "opname):\n" + string.Join("\n", marks.Select(x => $"  [{Util.FmtT(x.Seconds)}] {x.Item}")) + "\n";
+        return s;
+    }
+
+    static string Notes(Meeting m) => m.Notes.Trim() is { Length: > 0 } n ? n : "(geen)";
+
+    /// <summary>Open acties uit de vorige vergadering van de reeks, of "".</summary>
+    public static string Carried(Meeting m)
+    {
+        var open = m.GetActions().Where(x => x.Overgenomen && x.Soort == "actie").ToList();
+        if (open.Count == 0) return "";
+        return "=== OPENSTAANDE ACTIES VAN VORIGE KEER ===\n" + string.Join("\n", open.Select(a =>
+            $"- {(a.Wie != "" ? a.Wie : "(niemand)")}: {a.Wat}{(a.Tegen != "" ? " (tegen " + a.Tegen + ")" : "")}" +
+            $"{(a.Sinds != "" ? " [sinds " + a.Sinds + "]" : "")} [{a.Status}]")) + "\n\n";
+    }
+
+    public static string Summary(Meeting m, string transcript) => $"""
+        Hieronder staan de transcriptie van een vergadering en de eigen notities van de gebruiker.
+        Schrijf een SAMENVATTING in markdown met precies deze onderdelen:
+
+        ### Kernpunten
+        3 tot 6 bullets.
+        ### Besproken onderwerpen
+        Per onderwerp een vet kopje met de feiten in bullets.
+        ### Beslissingen
+        ### Actiepunten
+        Eén regel per actiepunt: "- **Naam**: wat, tegen wanneer". Neem ALLE toezeggingen op, ook kleine. Werd een
+        openstaande actie van vorige keer besproken, vermeld dan kort de stand van zaken.
+        ### Open vragen
+        Alleen als er iets openstaat.
+
+        {CommonRules}
+
+        {Header(m)}
+        {Carried(m)}=== EIGEN NOTITIES ===
+        {Notes(m)}
+
+        === TRANSCRIPTIE ===
+        {transcript}
+
+        """;
+
+    public static string Report(Meeting m, string transcript)
+    {
+        var agenda = m.Docs.GetValueOrDefault("agenda", "").Trim();
+        var prev = m.Docs.GetValueOrDefault("vorig_verslag", "").Trim();
+        var template = m.Docs.GetValueOrDefault("sjabloon", "").Trim();
+        var carried = Carried(m);
+        var structure = agenda != ""
+            ? "Volg de AGENDA: elk agendapunt wordt een kop \"### <nummer>. <titel>\" in dezelfde volgorde en met dezelfde " +
+              "titels. Per punt: wat besproken werd, eventuele **Beslissing:** en **Actie:** (wie, wat, tegen wanneer). " +
+              "Werd een agendapunt niet besproken, schrijf dan \"Niet besproken.\" Wat buiten de agenda besproken werd, " +
+              "komt onder een punt \"Varia\"."
+            : "Er is geen agenda: maak zelf een logische indeling in genummerde punten (\"### 1. …\") volgens de volgorde " +
+              "van de vergadering.";
+        var style = prev != ""
+            ? "Gebruik het VORIG VERSLAG als voorbeeld voor opbouw, vaste onderdelen, toon en schrijfstijl (bv. derde " +
+              "persoon, verleden tijd). Neem een onderdeel \"Opvolging vorig verslag\" op (als eerste punt, of onder het " +
+              "agendapunt dat daarover gaat): geef voor ELK actiepunt uit het vorige verslag de status volgens deze " +
+              "vergadering: afgerond / lopend / niet besproken, met een korte toelichting."
+            : "Er is geen vorig verslag: gebruik een zakelijke notulenstijl (derde persoon, verleden tijd).";
+        if (template != "")
+            style = "Volg het SJABLOON voor de opbouw, de vaste onderdelen, de koppen en de toon; het sjabloon gaat voor op " +
+                    "het vorig verslag." + (prev != "" ? " Gebruik het VORIG VERSLAG voor een onderdeel \"Opvolging vorig " +
+                    "verslag\": geef voor ELK actiepunt uit het vorige verslag de status volgens deze vergadering: afgerond / " +
+                    "lopend / niet besproken, met een korte toelichting." : "");
+        if (carried != "")
+            style += " Neem in de opvolging ook ELKE actie uit OPENSTAANDE ACTIES VAN VORIGE KEER op, met haar status " +
+                     "(afgerond / lopend / niet besproken) en een korte toelichting.";
+        return $"""
+            Je schrijft het VERSLAG (de notulen) van deze vergadering, klaar om rond te sturen. Markdown.
+
+            Opbouw:
+            - Begin met "# Verslag: <titel>", de datum, "**Aanwezig:**" en (als er zijn) "**Verontschuldigd:**".
+            - Is er een tijdlijn van de agendapunten, gebruik die om de transcriptie aan de juiste agendapunten toe te wijzen.
+            - {structure}
+            - {style}
+            - Eindig met "### Actielijst" als tabel met kolommen | Wie | Wat | Tegen wanneer |, met ALLE actiepunten, en indien
+              besproken de datum van de volgende vergadering.
+
+            {CommonRules}
+
+            {Header(m)}
+            === AGENDA ===
+            {(agenda != "" ? agenda : "(geen agenda opgeladen)")}
+
+            === VORIG VERSLAG ===
+            {(prev != "" ? prev : "(geen vorig verslag opgeladen)")}
+
+            {(template != "" ? "=== SJABLOON ===\n" + template + "\n\n" : "")}{carried}=== EIGEN NOTITIES ===
+            {Notes(m)}
+
+            === TRANSCRIPTIE ===
+            {transcript}
+
+            """;
+    }
+}
+
+/// <summary>Deelnemers en agendapunten uit de opgeladen documenten halen.</summary>
+public static class Parse
+{
+    static readonly Regex NameSplit = new(@"\s*(?:,|;|/|\ben\b|&|\n)\s*", RegexOptions.IgnoreCase);
+
+    static string CleanName(string s)
+    {
+        s = Regex.Replace(s, @"\([^)]*\)", "");
+        s = Regex.Replace(s, "[*_`]", "").Trim(' ', '.', ':', '-', '–', '\t');
+        return s.Length is > 1 and <= 40 && !Regex.IsMatch(s, @"\d") ? s : "";
+    }
+
+    public static (List<string> Present, List<string> Absent) Attendees(string text)
+    {
+        List<string> present = [], absent = [];
+        foreach (var line in text.Split('\n'))
+        {
+            var m = Regex.Match(line, @"\b(aanwezig(?:en)?|present|deelnemers)\b\s*[:：]\s*(.+)", RegexOptions.IgnoreCase);
+            var target = present;
+            if (!m.Success || Regex.IsMatch(line[..Math.Min(line.Length, m.Index + 1)], @"\b(afwezig|niet aanwezig)", RegexOptions.IgnoreCase))
+            {
+                m = Regex.Match(line, @"\b(verontschuldigd|afwezig(?:en)?|niet aanwezig|excused)\b\s*[:：]\s*(.+)", RegexOptions.IgnoreCase);
+                target = absent;
+            }
+            if (!m.Success) continue;
+            foreach (var raw in NameSplit.Split(m.Groups[2].Value))
+            {
+                var n = CleanName(raw);
+                if (n != "" && !present.Contains(n) && !absent.Contains(n)) target.Add(n);
+            }
+        }
+        return (present, absent);
+    }
+
+    /// <summary>Terugval met Gemini Flash als er geen 'Aanwezig:'-regel is.</summary>
+    public static async Task<(List<string>, List<string>)> AttendeesAi(string text)
+    {
+        var outp = await Gemini.Generate(Config.Str("live_model"), new JsonArray(Gemini.Text(
+            "Geef uit dit vergaderverslag de namen van de aanwezigen en van de verontschuldigden/afwezigen, als JSON " +
+            "{\"aanwezig\": [...], \"afwezig\": [...]}. Alleen voornaam + eventuele familienaam, geen functies. Niets anders.\n\n" +
+            (text.Length > 20000 ? text[..20000] : text))), thinking: 0, timeoutSec: 60, maxTokens: 1024);
+        var m = Regex.Match(outp, @"\{.*\}", RegexOptions.Singleline);
+        if (!m.Success) return ([], []);
+        try
+        {
+            var d = JsonNode.Parse(m.Value)!;
+            List<string> Clean(JsonNode? a) => (a as JsonArray ?? [])
+                .Select(x => CleanName(x?.ToString() ?? "")).Where(x => x != "").ToList();
+            return (Clean(d["aanwezig"]), Clean(d["afwezig"]));
+        }
+        catch { return ([], []); }
+    }
+
+    public static List<string> Agenda(string text)
+    {
+        var items = new List<string>();
+        var lines = text.Split('\n').Select(l => l.Trim()).Where(l => l != "").ToList();
+        foreach (var l in lines)
+        {
+            var m = Regex.Match(l, @"^(?:#{1,4}\s*)?(?:-\s*)?(\d+(?:\.\d+)*[.)]?\s+.+)$");
+            if (!m.Success) m = Regex.Match(l, @"^-\s+(.+)$");
+            if (!m.Success) m = Regex.Match(l, @"^#{2,4}\s+(.+)$");
+            if (!m.Success) continue;
+            var item = Regex.Replace(m.Groups[1].Value, "[*_`]", "").Trim();
+            if (!Regex.IsMatch(item, @"^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$")) items.Add(item);
+        }
+        if (items.Count == 0)
+            items = lines.Skip(1).Where(l => !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120).ToList();
+        return items;
+    }
+}
+
+/// <summary>Stemvoorbeelden (experimenteel) in &lt;data&gt;\stemmen\&lt;naam&gt;.wav.</summary>
+public static class Voices
+{
+    static string Dir()
+    {
+        var d = Path.Combine(Config.DataDir, "stemmen");
+        Directory.CreateDirectory(d);
+        return d;
+    }
+
+    static string FileFor(string name) => Path.Combine(Dir(), Regex.Replace(name, @"[^\w\- ]+", "_").Trim() + ".wav");
+
+    public static void Save(string name, byte[] pcm) => File.WriteAllBytes(FileFor(name), Util.WavBytes(Util.Normalize(pcm)));
+
+    public static void Delete(string name) => File.Delete(FileFor(name));
+
+    public static Dictionary<string, byte[]> Known(string participants)
+    {
+        var d = new Dictionary<string, byte[]>();
+        foreach (var n in Util.Names(participants))
+            if (File.Exists(FileFor(n))) d[n] = File.ReadAllBytes(FileFor(n));
+        return d;
+    }
+}

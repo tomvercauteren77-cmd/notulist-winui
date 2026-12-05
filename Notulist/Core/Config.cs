@@ -1,0 +1,159 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Notulist;
+
+/// <summary>Instellingen in %LOCALAPPDATA%\Notulist\config.json.</summary>
+public static class Config
+{
+    static readonly object Lock = new();
+    static JsonObject _data = new();
+
+    public static string Path { get; } = Environment.GetEnvironmentVariable("NOTULIST_CONFIG") is { Length: > 0 } p
+        ? p
+        : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Notulist", "config.json");
+
+    static readonly Dictionary<string, JsonNode> Defaults = new()
+    {
+        ["live_model"] = "gemini-2.5-flash",
+        ["final_model"] = "gemini-2.5-pro",
+        ["summary_model"] = "gemini-2.5-pro",
+        ["writer"] = "gemini",
+        ["claude_model"] = "claude-opus-5-5",
+        ["claude_effort"] = "high",
+        ["final_group_seconds"] = 180,
+        ["final_workers"] = 4,
+        ["live_workers"] = 2,
+        ["data_dir"] = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Notulist"),
+        ["glossary"] = "",
+        ["mic"] = "",
+        ["system_audio"] = false,
+        ["own_name"] = "",
+        ["output"] = "samenvatting",
+        ["use_voices"] = false,
+        ["silence_warn_seconds"] = 30,
+        ["network_wait_seconds"] = 900,
+        ["series_current"] = "",
+        ["language"] = "nl-BE",
+        ["output_language"] = "",
+    };
+
+    /// <summary>De standaardwaarde van een instelling (voor "standaard herstellen" in het instellingenvenster).</summary>
+    public static JsonNode? Default(string key) => Defaults.GetValueOrDefault(key)?.DeepClone();
+
+    static Config()
+    {
+        try
+        {
+            if (File.Exists(Path))
+                _data = JsonNode.Parse(File.ReadAllText(Path)) as JsonObject ?? new();
+        }
+        catch (Exception e) { Log.Write("config.json onleesbaar: " + e.Message); }
+    }
+
+    static JsonNode? Get(string key)
+    {
+        lock (Lock)
+            return _data.TryGetPropertyValue(key, out var v) && v is not null ? v : Defaults.GetValueOrDefault(key);
+    }
+
+    public static string Str(string key) => Get(key) is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+    public static int Int(string key) => Get(key) is JsonValue v && v.TryGetValue<int>(out var i) ? i : 0;
+    public static bool Bool(string key) => Get(key) is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+
+    public static List<string> List(string key) =>
+        Get(key) is JsonArray a ? a.Select(x => x?.GetValue<string>() ?? "").Where(x => x != "").ToList() : new();
+
+    /// <summary>Kopie van een samengestelde waarde (object of lijst), of null.</summary>
+    public static JsonNode? Node(string key)
+    {
+        lock (Lock) return Get(key)?.DeepClone();
+    }
+
+    public static string DataDir =>
+        Environment.GetEnvironmentVariable("NOTULIST_DATA") is { Length: > 0 } d ? d : Str("data_dir");
+
+    public static void Set(string key, JsonNode? value)
+    {
+        lock (Lock)
+        {
+            _data[key] = value;
+            try
+            {
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
+                File.WriteAllText(Path, _data.ToJsonString(new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                }));
+            }
+            catch (Exception e) { Log.Write("config.json bewaren mislukt: " + e.Message); }
+        }
+    }
+
+    public static void Set(string key, IEnumerable<string> list) =>
+        Set(key, new JsonArray(list.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()));
+
+    public static JsonObject Models() => new()
+    {
+        ["live_model"] = Str("live_model"), ["final_model"] = Str("final_model"),
+        ["summary_model"] = Str("summary_model"), ["writer"] = Str("writer"), ["claude_model"] = Str("claude_model"),
+    };
+}
+
+public static class Keys
+{
+    /// <summary>Sleutel uit de omgeving, of uit HKCU\Environment (setx-waarde zonder nieuwe aanmelding).</summary>
+    public static string? Env(string name)
+    {
+        var v = Environment.GetEnvironmentVariable(name);
+        if (string.IsNullOrWhiteSpace(v) && !ProcessOnly)
+            v = Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User);
+        return string.IsNullOrWhiteSpace(v) ? null : v.Trim();
+    }
+
+    public static string? Gemini => Env("GEMINI_API_KEY");
+    public static string? Anthropic => Env("ANTHROPIC_API_KEY");
+
+    /// <summary>
+    /// Met een eigen config.json (NOTULIST_CONFIG, tests) blijft een sleutel in dit proces: de echte sleutels van de
+    /// gebruiker in Windows worden dan nooit overschreven.
+    /// </summary>
+    public static bool ProcessOnly => Environment.GetEnvironmentVariable("NOTULIST_CONFIG") is { Length: > 0 };
+
+    /// <summary>Sleutel bewaren (null of leeg = verwijderen) als Windows-omgevingsvariabele van deze gebruiker.</summary>
+    public static void Set(string name, string? value)
+    {
+        value = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        Environment.SetEnvironmentVariable(name, value);                     // dit proces: meteen in gebruik
+        if (!ProcessOnly)
+            Environment.SetEnvironmentVariable(name, value, EnvironmentVariableTarget.User);   // HKCU\Environment
+        Log.Write($"{name} {(value is null ? "verwijderd" : "bewaard")}{(ProcessOnly ? " (alleen dit proces)" : "")}");
+    }
+
+    /// <summary>Kort teken dat een sleutel er is, zonder hem te tonen.</summary>
+    public static string Describe(string? key) => key is null ? "niet ingesteld" : "ingesteld";
+}
+
+public static class Log
+{
+    public static event Action<string>? Line;
+    static readonly object L = new();
+
+    public static void Write(string msg)
+    {
+        var line = DateTime.Now.ToString("HH:mm:ss ") + msg;
+        System.Diagnostics.Debug.WriteLine(line);
+        lock (L)
+        {
+            try
+            {
+                var dir = System.IO.Path.GetDirectoryName(Config.Path)!;
+                Directory.CreateDirectory(dir);
+                File.AppendAllText(System.IO.Path.Combine(dir, "notulist.log"), line + Environment.NewLine);
+            }
+            catch { /* logboek is niet belangrijk genoeg om op te falen */ }
+        }
+        Line?.Invoke(line);
+    }
+}

@@ -1,0 +1,438 @@
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using Notulist;
+
+// Gebruik: CoreTest <testmap> [docx-agenda] [docx-vorig-verslag]
+// Draait in testmodus (NOTULIST_FAKE=1): geen echte AI-aanroepen, behalve de Claude-aanvraag naar een lokale nepserver.
+// Proefdraai woordenlijst: CoreTest --woordenlijst <tekstbestand> "TERM1;TERM2"  -> toont wat er zou veranderen
+if (args.Length == 3 && args[0] == "--woordenlijst")
+{
+    var src = File.ReadAllText(args[1]);
+    var dst = Util.ApplyGlossary(src, args[2]);
+    var wa = System.Text.RegularExpressions.Regex.Matches(src, @"[\p{L}\p{N}'’\-]+");
+    var wb = System.Text.RegularExpressions.Regex.Matches(dst, @"[\p{L}\p{N}'’\-]+");
+    foreach (var gch in Enumerable.Range(0, Math.Min(wa.Count, wb.Count)).Where(i => wa[i].Value != wb[i].Value)
+                 .GroupBy(i => $"{wa[i].Value} -> {wb[i].Value}").OrderByDescending(gr => gr.Count()))
+        Console.WriteLine($"{gch.Count(),3}x  {gch.Key}");
+    return 0;
+}
+var dir = args[0];
+int fails = 0;
+void Check(bool ok, string what)
+{
+    Console.WriteLine((ok ? "OK   " : "FOUT ") + what);
+    if (!ok) fails++;
+}
+
+// 1. tekstfuncties
+Check(Util.FmtT(75) == "01:15" && Util.FmtT(3725) == "1:02:05", "FmtT");
+Check(Util.Dedupe("An: ja ja ja ja ja ja\n[stilte]\nBen: ok") == "An: ja ja\nBen: ok", "Dedupe");
+var (pr, ab) = Parse.Attendees("Aanwezig: An Peeters, Ben (voorzitter) en Carla\nVerontschuldigd: Dirk");
+Check(pr.SequenceEqual(["An Peeters", "Ben", "Carla"]) && ab.SequenceEqual(["Dirk"]), "Parse.Attendees: " + string.Join("|", pr) + " / " + string.Join("|", ab));
+var ag = Parse.Agenda("Agenda teamoverleg\n12-11-2026\n1. Opening\n2. Budget 2027\n- Varia");
+Check(ag.SequenceEqual(["1. Opening", "2. Budget 2027", "Varia"]), "Parse.Agenda: " + string.Join("|", ag));
+
+// 1b. opmaak van transcripties en kanaaltijdlijn (online vergadering)
+var names = new[] { "Tom", "Bert", "Christof", "Yvan" };
+var messy = "Batched fast-forward transcript:\n\n00:00 [Christof]: eh dat thema\n00:05 [Christof]: nog de kar op.\n---\n" +
+            "**Yvan:** Ja ja. **Tom:** Maar ik zeg: dat klopt.\n**Bert**: Goed. Tom: Oké.\nals ge bijvoorbeeld zegt, Bert: kom erbij";
+var clean = Util.CleanTranscript(messy, names);
+Check(clean == "Christof: eh dat thema nog de kar op.\nYvan: Ja ja.\nTom: Maar ik zeg: dat klopt.\nBert: Goed.\nTom: Oké. als ge bijvoorbeeld zegt, Bert: kom erbij",
+      "CleanTranscript:\n" + clean);
+var tl = Prompts.ChannelTimeline(new string('s', 32) + "m" + new string('s', 10) + new string('-', 20) + new string('m', 40) + "bb", "Tom");
+Check(tl == "[00:00–00:04] via de computer (online deelnemer)\n[00:06–00:10] eigen microfoon (Tom)", "ChannelTimeline:\n" + tl);
+var parts1 = Prompts.TranscribeParts(new byte[10], "Tom\nBert", "", new Dictionary<string, byte[]>(), channels: new string('m', 30), ownName: "Tom");
+var ptxt = string.Join("\n", parts1.Select(p => p?["text"]?.GetValue<string>() ?? ""));
+Check(ptxt.Contains("ALTIJD Tom") && ptxt.Contains("[00:00–00:03] eigen microfoon (Tom)") && ptxt.Contains("Naam: ..."), "Prompt met kanalen");
+var cls = new SystemAudio();
+var seqTags = string.Concat(Enumerable.Range(0, 20).Select(_ => cls.Classify(0.001, 0)))   // stilte: vloer leren
+            + cls.Classify(0.05, 0) + cls.Classify(0.001, 0.08) + cls.Classify(0.01, 0.08) + cls.Classify(0.06, 0.08);
+Check(seqTags.EndsWith("mssb") && seqTags.StartsWith("----"), "Kanaal herkennen (stil/mic/computer/lek/beide): " + seqTags[^4..]);
+string? gotTags = null;
+var tch = new Chunker((_, _, _, _, t) => gotTags = t, 5, 10);
+for (int i = 0; i < 12; i++) tch.Push(new byte[3200], i < 6 ? 'm' : 's');
+tch.Flush();
+Check(gotTags == "mmmmmmssssss", "Chunker geeft het kanaal per 100 ms door: " + gotTags);
+
+// 1c. woordenlijst
+Check(Util.Names("KLIKT\rLPG\rVredeslicht").Count == 3, "Woordenlijst met \\r (WinUI-tekstvak) wordt gesplitst");
+var gl = Util.ApplyGlossary("Over KLIQ'T Verbindt en KLIQT Opent, KLIkt en Kliq't. Het klikt goed, dat klinkt mooi. " +
+                            "Het vredes licht en het vredeslicht. LPG en lpg.", "KLIKT\rLPG\rVredeslicht\rPark Ter Beuken");
+Check(gl == "Over KLIKT Verbindt en KLIKT Opent, KLIKT en KLIKT. Het klikt goed, dat klinkt mooi. " +
+            "Het vredes licht en het Vredeslicht. LPG en lpg.", "Woordenlijst toegepast:\n" + gl);
+var gl2 = Util.ApplyGlossary("We gaan naar park ter beuken.", "Park Ter Beuken");
+Check(gl2 == "We gaan naar Park Ter Beuken.", "Woordenlijst met meerdere woorden: " + gl2);
+
+// 2. Word heen en terug
+var docx = Path.Combine(dir, "test.docx");
+DocxIO.MarkdownToDocx("# Titel\n\nTekst met **vet** & <tekens>.\n- punt een\n  - sub\n\n| Wie | Wat |\n|---|---|\n| An | iets |", docx, "Test");
+var back = DocxIO.ReadDocument(docx);
+Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && back.Contains("| An | iets |"), "Docx heen en terug:\n" + back);
+foreach (var f in args.Skip(1))
+{
+    var t = DocxIO.ReadDocument(f);
+    Check(t.Length > 50, $"Leest {Path.GetFileName(f)}: {t.Length} tekens, {Parse.Agenda(t).Count} agendapunten, {Parse.Attendees(t).Present.Count} aanwezigen");
+}
+
+// 3. WAV en audio
+var pcm = new byte[Util.SR * 2];
+for (int i = 0; i < Util.SR; i++) BitConverter.TryWriteBytes(pcm.AsSpan(i * 2), (short)(Math.Sin(i / 10.0) * 2000));
+var wav = Util.WavBytes(pcm);
+Check(Util.ReadWavPcm(wav).SequenceEqual(pcm), "WAV heen en terug");
+Check(Util.Rms(Util.Normalize(pcm)) > Util.Rms(pcm) * 3, "Normalize versterkt stille opname");
+Check(Recorder.ListDevices().Count >= 1, "Microfoons: " + string.Join(", ", Recorder.ListDevices().Select(d => d.Name)));
+
+// 3b. Computergeluid: een toon van 440 Hz afspelen en terugvinden in de mix (microfoon = stilte)
+using (var sys = new SystemAudio())
+{
+    var n = sys.Start();
+    Check(n >= 1, $"Computergeluid op {n} apparaten: " + string.Join(", ", sys.Devices));
+    var tone = new NAudio.Wave.SampleProviders.SignalGenerator(48000, 2)
+        { Frequency = 440, Gain = 0.05, Type = NAudio.Wave.SampleProviders.SignalGeneratorType.Sin };
+    using var player = new NAudio.Wave.WasapiOut();
+    player.Init(new NAudio.Wave.SampleProviders.SampleToWaveProvider(tone));
+    player.Play();
+    var mixed = new MemoryStream();
+    var silence = new byte[3200];
+    for (int i = 0; i < 25; i++) { Thread.Sleep(100); mixed.Write(sys.MixInto(silence)); }
+    player.Stop();
+    var mx = mixed.ToArray()[(Util.SR * 2)..];                    // eerste seconde overslaan (opstarten)
+    double Goertzel(double hz)
+    {
+        double w = 2 * Math.PI * hz / Util.SR, c = 2 * Math.Cos(w), s1 = 0, s2 = 0;
+        for (int i = 0; i < mx.Length / 2; i++) { var s0 = BitConverter.ToInt16(mx, i * 2) + c * s1 - s2; s2 = s1; s1 = s0; }
+        return Math.Sqrt(s1 * s1 + s2 * s2 - c * s1 * s2);
+    }
+    double p440 = Goertzel(440), p1000 = Goertzel(1000);
+    Check(Util.Rms(mx) > 0.005 && p440 > 20 * p1000,
+          $"Toon teruggevonden in de mix: niveau {Util.Rms(mx):0.000}, 440 Hz/1000 Hz = {p440 / Math.Max(1, p1000):0}");
+    var both = sys.MixInto(pcm[..3200]);
+    Check(both.Length == 3200, "Mengen behoudt de lengte van het microfoonstuk");
+}
+
+// 4. Volledige vergadering in testmodus: stukken -> eindtranscriptie -> verslag (Gemini en Claude)
+foreach (var writer in new[] { "gemini", "claude" })
+{
+    Config.Set("writer", writer);
+    var m = new Meeting("Test " + writer, "An\nBen", "Notulist", new Dictionary<string, string> { ["agenda"] = "1. Opening\n2. Budget" }, false);
+    var ch = new Chunker(m.AddChunk);
+    var speech = new byte[Util.SR * 2 * 40];                     // 40 s "spraak"
+    var rnd = new Random(1);
+    for (int i = 0; i < speech.Length / 2; i++) BitConverter.TryWriteBytes(speech.AsSpan(i * 2), (short)rnd.Next(-6000, 6000));
+    for (int i = 0; i < speech.Length; i += 3200) ch.Push(speech[i..(i + 3200)]);
+    m.MarkAgenda(10, "2. Budget");
+    ch.Flush();
+    for (int i = 0; i < 100 && m.Snapshot().Pending > 0; i++) await Task.Delay(100);
+    var snap = m.Snapshot();
+    Check(snap.Chunks.Count >= 2 && snap.Chunks.All(c => c.Status is "klaar" or "stil") && snap.Chunks.Any(c => c.Status == "klaar"),
+          $"{writer}: {snap.Chunks.Count} live-stukken: " + string.Join(", ", snap.Chunks.Select(c => $"{c.Dur:0}s {c.Status}")));
+    m.SetNotes("## 2. Budget\n- An maakt offerte");
+    m.Finalize("verslag");
+    var t0 = DateTime.Now;
+    for (int i = 0; i < 600 && (m.Busy || m.Snapshot().Final.Status == "idle"); i++) await Task.Delay(100);
+    var f = m.Snapshot().Final;
+    Check(f.Status == "klaar", $"{writer}: eindverwerking {f.Status} {f.Progress} {f.Error} na {(DateTime.Now - t0).TotalSeconds:0.0} s");
+    Check(m.Outputs.ContainsKey("verslag") && File.Exists(m.Outputs["verslag"]), $"{writer}: verslag.docx bestaat");
+    var info = JsonNode.Parse(File.ReadAllText(Path.Combine(m.Dir, "info.json")))!;
+    Check(info["geschreven_door"]?["verslag"]?.ToString().StartsWith(writer == "claude" ? "Claude" : "Gemini") == true,
+          $"{writer}: info.json geschreven_door = {info["geschreven_door"]?["verslag"]}");
+    Check(File.Exists(Path.Combine(m.Dir, "opname.wav")) && File.Exists(Path.Combine(m.Dir, "transcriptie.md")), $"{writer}: opname.wav en transcriptie.md");
+}
+
+// 5. Prompt bevat agenda, notities en tijdlijn
+{
+    var m = new Meeting("Prompttest", "An", "", new Dictionary<string, string> { ["agenda"] = "1. Opening", ["vorig_verslag"] = "Aanwezig: An" }, false);
+    m.MarkAgenda(65, "1. Opening");
+    m.SetNotes("mijn notitie");
+    var p = Prompts.Report(m, "An: hallo");
+    Check(p.Contains("=== AGENDA ===\n1. Opening") && p.Contains("[01:05] 1. Opening") && p.Contains("mijn notitie")
+          && p.Contains("Opvolging vorig verslag") && p.Contains("An: hallo"), "Verslagprompt compleet");
+}
+
+// 5b. Bewaking: stil kanaal, dood kanaal
+{
+    var w = new SignalWatch(0.004);
+    var t = new DateTime(2026, 1, 1, 10, 0, 0);
+    w.Reset(t);
+    for (int i = 0; i < 50; i++) w.Feed(0.002, t.AddSeconds(i * 0.1));          // ruis, geen spraak
+    w.Feed(0.05, t.AddSeconds(5));                                              // spraak
+    for (int i = 0; i < 400; i++) w.Feed(0, t.AddSeconds(5 + i * 0.1));        // gedempt: nullen
+    var end = t.AddSeconds(45);
+    Check(w.SilentFor(end) is > 39 and < 41 && w.DeadFor(end) is > 39 and < 41, $"Bewaking: stil {w.SilentFor(end):0} s, dood {w.DeadFor(end):0} s");
+}
+
+// 5c. Herstel na een crash, wachtrij bij netwerkfouten, terugluisteren
+Meeting.NetRetryDelay = TimeSpan.FromMilliseconds(300);
+Config.Set("network_wait_seconds", 20);
+{
+    var m = new Meeting("Hersteltest", "An\nBen", "", null, false);
+    var ch = new Chunker(m.AddChunk, 5, 10);
+    var rnd = new Random(2);
+    byte[] Noise(int sec)
+    {
+        var b = new byte[Util.SR * 2 * sec];
+        for (int i = 0; i < b.Length / 2; i++) BitConverter.TryWriteBytes(b.AsSpan(i * 2), (short)rnd.Next(-6000, 6000));
+        return b;
+    }
+    var sp = Noise(12);
+    for (int i = 0; i < sp.Length; i += 3200) ch.Push(sp[i..(i + 3200)]);
+    for (int i = 0; i < 100 && m.Snapshot().Pending > 0; i++) await Task.Delay(100);
+    // netwerk weg: het volgende stuk wacht en komt vanzelf terug
+    Gemini.FakeOffline = true;
+    var sp2 = Noise(8);
+    for (int i = 0; i < sp2.Length; i += 3200) ch.Push(sp2[i..(i + 3200)]);
+    ch.Flush();
+    for (int i = 0; i < 50 && m.Snapshot().NetDown is null; i++) await Task.Delay(100);
+    var s1 = m.Snapshot();
+    Check(s1.NetDown != null && s1.Chunks.Any(c => c.Status is "wachtrij" or "bezig") && s1.Chunks.All(c => c.Status != "fout"),
+          "Netwerk weg: stukken wachten (" + string.Join(", ", s1.Chunks.Select(c => c.Status)) + ")");
+    Gemini.FakeOffline = false;
+    for (int i = 0; i < 100 && m.Snapshot().Pending > 0; i++) await Task.Delay(100);
+    var s2 = m.Snapshot();
+    Check(s2.NetDown is null && s2.Chunks.All(c => c.Status is "klaar" or "stil"), "Netwerk terug: alle stukken verwerkt (" + string.Join(", ", s2.Chunks.Select(c => c.Status)) + ")");
+    m.MarkAgenda(3, "1. Opening");
+    m.SetNotes("notitie voor de crash");
+    // "crash": de vergadering staat nog op opname
+    var unfinished = Meeting.FindUnfinished();
+    Check(unfinished.Any(u => u.Dir == m.Dir && Math.Abs(u.Seconds - 20) < 0.5), $"Onafgeronde vergadering gevonden ({unfinished.FirstOrDefault(u => u.Dir == m.Dir).Seconds:0.0} s)");
+    var r = Meeting.Open(m.Dir, resume: true);
+    var rs = r.Snapshot();
+    var (nseq, nsamp) = r.Position();
+    Check(rs.Chunks.Count == s2.Chunks.Count && rs.Chunks.All(c => c.Status is "klaar" or "stil") && rs.Chunks.Any(c => c.Text != "")
+          && r.Notes == "notitie voor de crash" && r.AgendaMarks.Count == 1 && r.AgendaMarks[0].Seconds == 3
+          && Util.Names(r.Participants).Count == 2 && nseq == s2.Chunks.Count && Math.Abs(nsamp / (double)Util.SR - 20) < 0.01,
+          $"Hersteld: {rs.Chunks.Count} stukken, verder vanaf #{nseq} op {Util.FmtT(nsamp / (double)Util.SR)}");
+    var ch2 = new Chunker(r.AddChunk, 5, 10, nseq, nsamp);
+    var sp3 = Noise(6);
+    for (int i = 0; i < sp3.Length; i += 3200) ch2.Push(sp3[i..(i + 3200)]);
+    ch2.Flush();
+    var last = r.Snapshot().Chunks[^1];
+    Check(last.Seq == nseq && Math.Abs(last.Start - 20) < 0.01, $"Verder opnemen na herstel: stuk #{last.Seq} begint op {Util.FmtT(last.Start)}");
+    var pcm20 = r.AudioAt(19, 2);
+    Check(pcm20.Length == Util.SR * 2 * 2, $"Terugluisteren: 2 s audio rond de overgang ({pcm20.Length} bytes)");
+    // eindverwerking terwijl het netwerk even weg is: wacht en gaat verder, zonder live-tekst als noodoplossing
+    for (int i = 0; i < 100 && r.Snapshot().Pending > 0; i++) await Task.Delay(100);
+    Gemini.FakeOffline = true;
+    r.Finalize("samenvatting");
+    await Task.Delay(1200);
+    Check(r.Busy && r.Snapshot().NetDown != null, "Eindverwerking wacht op het netwerk: " + r.Snapshot().Final.Progress);
+    Gemini.FakeOffline = false;
+    for (int i = 0; i < 300 && r.Busy; i++) await Task.Delay(100);
+    var tr = r.TranscriptMarkdown();
+    Check(r.Snapshot().Final.Status == "klaar" && !tr.Contains("live-tekst") && r.Outputs.ContainsKey("samenvatting"),
+          $"Eindverwerking na netwerkherstel: {r.Snapshot().Final.Status}");
+    Check(!Meeting.FindUnfinished().Any(u => u.Dir == m.Dir), "Na het verwerken niet meer als onafgerond gemeld");
+    // player: kort afspelen en stoppen
+    try
+    {
+        using var pl = new Player();
+        pl.Play(pcm20, 19);
+        await Task.Delay(300);
+        var playing = pl.Playing;
+        pl.Stop();
+        Check(playing && !pl.Playing, "Afspelen en stoppen");
+    }
+    catch (Exception e) { Check(false, "Afspelen: " + e.Message); }
+
+    // 5d. bestaande vergadering openen, sprekers hernoemen
+    var o = Meeting.Open(r.Dir);
+    Check(o.State == "gestopt" && o.Outputs.ContainsKey("samenvatting") && o.Outputs.ContainsKey("transcriptie"), "Vergadering openen: uitvoer gevonden");
+    var md = "# T\n\n**[00:00]**\n\nOnbekend: hallo allemaal\n\nAn: dag\n\nOnbekend: tweede keer\n\nAnneke: niet raken\n";
+    var spk = Meeting.Speakers(md);
+    Check(spk.Count == 3 && spk["Onbekend"] == 2, "Sprekers tellen: " + string.Join(", ", spk.Select(kv => $"{kv.Key}={kv.Value}")));
+    var md2 = Meeting.RenameSpeaker(Meeting.RenameSpeaker(md, "Onbekend", "Ben"), "An", "Carla");
+    Check(md2.Contains("Ben: hallo") && md2.Contains("Ben: tweede") && md2.Contains("Carla: dag") && md2.Contains("Anneke: niet"), "Sprekers hernoemen");
+    o.SaveTranscript(md2);
+    Check(o.TranscriptMarkdown() == md2 && File.Exists(Path.Combine(o.Dir, "transcriptie.vorige.md")), "Verbeterde transcriptie bewaard (vorige versie apart)");
+}
+
+// 5e. Tijd per regel van de transcriptie (naluisteren)
+{
+    var chunks = new List<Chunk>
+    {
+        new() { Seq = 0, Start = 0, Dur = 20, Text = "An: welkom iedereen op het overleg over het budget", Status = "klaar" },
+        new() { Seq = 1, Start = 20, Dur = 20, Text = "Ben: de offerte van de schilder komt volgende week binnen", Status = "klaar" },
+        new() { Seq = 2, Start = 40, Dur = 10, Silent = true, Status = "stil" },
+        new() { Seq = 3, Start = 50, Dur = 20, Text = "An: dan sluiten we af met de varia", Status = "klaar" },
+    };
+    var md = "# T\n\n**[00:00]**\n\nAn: Welkom iedereen op het overleg over het budget.\n\nBen: De offerte van de schilder komt volgende week binnen.\n\nAn: Dan sluiten we af met de varia.\n";
+    var times = Timing.Estimate(md, chunks);
+    var lines = md.Split('\n');
+    double? T(string start) => times[Array.FindIndex(lines, l => l.StartsWith(start))];
+    Check(T("**[") == 0 && T("An: Welkom") is >= 0 and < 5 && T("Ben:") is >= 20 and < 25 && T("An: Dan") is >= 50 and < 55,
+          $"Tijd per regel: {T("An: Welkom")}, {T("Ben:")}, {T("An: Dan")}");
+}
+
+// 5f. Acties en beslissingen, vergaderreeksen
+{
+    foreach (var n in Series.Names()) Series.Delete(n);
+    Config.Set("people", new[] { "An", "Ben" });
+    Config.Set("glossary", "KLIKT");
+    Series.Create("Teamoverleg", "");
+    Series.Current = "Teamoverleg";
+    Check(Series.List("people").SequenceEqual(["An", "Ben"]) && Series.Str("glossary") == "KLIKT", "Reeks begint met de huidige deelnemers en woordenlijst");
+    Series.SetScoped("people", new[] { "An", "Ben", "Carla" });
+    Series.SetScoped("glossary", "Vredeslicht");
+    Check(Series.List("people").Count == 3 && Config.List("people").Count == 2 && Series.Str("glossary") == "Vredeslicht" && Config.Str("glossary") == "KLIKT",
+          "Instellingen per reeks, los van de algemene");
+    Series.Set("Teamoverleg", "sjabloon", "### 1. Opening\n### 2. Varia");
+
+    var m1 = new Meeting("Teamoverleg 1", "An\nBen", "", new Dictionary<string, string> { ["agenda"] = "1. Opening" }, false, "Teamoverleg");
+    var ch = new Chunker(m1.AddChunk);
+    var rnd = new Random(3);
+    var sp = new byte[Util.SR * 2 * 20];
+    for (int i = 0; i < sp.Length / 2; i++) BitConverter.TryWriteBytes(sp.AsSpan(i * 2), (short)rnd.Next(-6000, 6000));
+    for (int i = 0; i < sp.Length; i += 3200) ch.Push(sp[i..(i + 3200)]);
+    ch.Flush();
+    m1.Finalize("verslag");
+    for (int i = 0; i < 300 && (m1.Busy || m1.Snapshot().Final.Status == "idle"); i++) await Task.Delay(100);
+    var a1 = m1.GetActions();
+    Check(a1.Count(a => a.Soort == "actie") == 1 && a1.Count(a => a.Soort == "beslissing") == 1 && a1[0].Wie == "An" && a1[0].Sinds != ""
+          && File.Exists(Path.Combine(m1.Dir, "acties.json")) && File.ReadAllText(Path.Combine(m1.Dir, "acties.md")).Contains("| An |"),
+          "Acties uit het verslag gehaald: " + string.Join("; ", a1.Select(a => $"{a.Soort} {a.Wie} {a.Wat}")));
+    Check(Series.LastMeetingDir("Teamoverleg") == m1.Dir && Series.LastReport("Teamoverleg") is { } lr && lr.Text.Length > 0,
+          "Reeks onthoudt de laatste vergadering en haar verslag");
+
+    var carried = Actions.CarryOver(Series.LastMeetingDir("Teamoverleg"));
+    Check(carried.Count == 1 && carried[0].Overgenomen, "Open acties gaan mee naar de volgende vergadering");
+    var m2 = new Meeting("Teamoverleg 2", "An", "", new Dictionary<string, string>
+        { ["vorig_verslag"] = Series.LastReport("Teamoverleg")!.Value.Text, ["sjabloon"] = Series.Template("Teamoverleg")!.Value.Text },
+        false, "Teamoverleg", carried);
+    var p = Prompts.Report(m2, "An: de offerte is binnen");
+    Check(p.Contains("=== OPENSTAANDE ACTIES VAN VORIGE KEER ===") && p.Contains("offerte maken") && p.Contains("=== SJABLOON ===")
+          && p.Contains("Volg het SJABLOON"), "Verslagprompt met open acties en sjabloon");
+    var merged = Actions.Merge(m2, m2.GetActions(),
+        $"{{\"nieuw\": [{{\"soort\": \"actie\", \"wat\": \"Zaal boeken\", \"wie\": \"Ben\", \"tegen\": \"1 maart\"}}], \"opvolging\": [{{\"id\": \"{carried[0].Id}\", \"status\": \"afgerond\", \"opmerking\": \"offerte ontvangen\"}}]}}");
+    Check(merged.Count == 2 && merged[0].Status == "afgerond" && merged[0].Opmerking == "offerte ontvangen" && merged[1].Wie == "Ben" && merged[1].Bron == "Teamoverleg 2",
+          "Opvolging bijgewerkt en nieuwe actie toegevoegd");
+    var edited = merged.Select(x => x.Copy()).ToList();
+    edited[1].Wat = "Grote zaal boeken";
+    edited[1].Bewerkt = true;
+    var again = Actions.Merge(m2, edited, "{\"nieuw\": [{\"soort\": \"actie\", \"wat\": \"Grote zaal boeken\", \"wie\": \"Ben\"}], \"opvolging\": []}");
+    Check(again.Count(x => x.Wat == "Grote zaal boeken") == 1 && again.Single(x => x.Wat == "Grote zaal boeken").Bewerkt,
+          "Opnieuw ophalen laat eigen aanpassingen staan, zonder dubbels");
+    Series.Rename("Teamoverleg", "Teamoverleg A");
+    Check(Series.Current == "Teamoverleg A" && Series.List("people").Count == 3, "Reeks hernoemen");
+    Series.Delete("Teamoverleg A");
+    Check(Series.Current == "" && Series.Names().Count == 0 && Series.List("people").Count == 2, "Reeks verwijderen: terug naar de algemene instellingen");
+}
+
+// 5g. Microfoontest en kalibratie
+{
+    var rnd = new Random(4);
+    byte[] Sig(double sec, Func<int, double> f)
+    {
+        int n = (int)(sec * Util.SR);
+        var b = new byte[n * 2];
+        for (int i = 0; i < n; i++) BitConverter.TryWriteBytes(b.AsSpan(i * 2), (short)Math.Clamp(f(i) * 32767, -32768, 32767));
+        return b;
+    }
+    double Noise(double a) => (rnd.NextDouble() * 2 - 1) * a * 1.73;            // RMS ≈ a
+    // stem: 300 Hz met pauzes (afwisselend 0,6 s spraak, 0,3 s stilte)
+    double Voice(int i, double a) => (i / (0.9 * Util.SR) % 1) < 0.66 ? Math.Sin(2 * Math.PI * 300 * i / Util.SR) * a * 1.414 : 0;
+    var sil = Sig(3, _ => Noise(0.002));
+    var good = MicProfile.Load("x") is null ? Calibration.Analyze(sil, Sig(7, i => Voice(i, 0.06) + Noise(0.002))) : null;
+    Check(good != null && Math.Abs(good.Noise - 0.002) < 0.0005 && good.Speech is > 0.05 and < 0.07 && good.Assess().Verdict == "Goed"
+          && good.Gain is > 1.1 and < 1.7 && good.Threshold > good.Noise * 2.5 && good.Threshold < good.Speech * 0.5,
+          $"Kalibratie normale microfoon: ruis {good?.Noise:0.0000}, spraak {good?.Speech:0.000}, {good?.SnrDb:0} dB, versterking {good?.Gain:0.0}x, drempel {good?.Threshold:0.0000}: {good?.Assess().Verdict}");
+    var quiet = Calibration.Analyze(Sig(3, _ => Noise(0.0004)), Sig(7, i => Voice(i, 0.008) + Noise(0.0004)));
+    Check(quiet.Assess() is { Ok: true, Verdict: "Bruikbaar, maar stil" } && quiet.Gain == 4 && quiet.Threshold < 0.004,
+          $"Stille microfoon: {quiet.Assess().Verdict}, versterking {quiet.Gain:0.0}x, drempel {quiet.Threshold:0.0000} (standaard 0,004)");
+    var loud = Calibration.Analyze(sil, Sig(7, i => Voice(i, 0.9)));
+    Check(loud.Assess() is { Ok: false, Verdict: "Te luid: het geluid wordt afgekapt" }, "Te luide microfoon: " + loud.Assess().Verdict);
+    var dead = Calibration.Analyze(sil, Sig(7, _ => Noise(0.002)));
+    Check(dead.Assess() is { Ok: false, Verdict: "Geen spraak gehoord" }, "Geen spraak: " + dead.Assess().Verdict);
+    var noisy = Calibration.Analyze(Sig(3, _ => Noise(0.02)), Sig(7, i => Voice(i, 0.05) + Noise(0.02)));
+    Check(noisy.Assess() is { Ok: false, Verdict: "Veel achtergrondgeluid" }, $"Lawaaierige ruimte: {noisy.SnrDb:0} dB, {noisy.Assess().Verdict}");
+    var muted = Calibration.Analyze(new byte[Util.SR * 6], new byte[Util.SR * 14]);
+    Check(muted.Assess().Verdict.StartsWith("Geen signaal") && !muted.Usable && good!.Usable && !dead.Usable, "Gedempte microfoon herkend en niet bewaard: " + muted.Assess().Verdict);
+    MicProfile.Save("Testmicrofoon", good! with { Leak = 0.08 });
+    var mp = MicProfile.Load("Testmicrofoon");
+    Check(mp != null && Math.Abs(mp.Speech - good.Speech) < 1e-4 && Math.Abs(mp.LeakRatio - 0.2) < 1e-6, "Kalibratie bewaard per microfoon");
+    MicProfile.Forget("Testmicrofoon");
+    Check(MicProfile.Load("Testmicrofoon") is null, "Kalibratie wissen");
+    var amp = Calibration.ApplyGain(Sig(0.1, _ => 0.6), 4);
+    Check(BitConverter.ToInt16(amp, 100) == short.MaxValue, "Versterking begrenst zonder overloop");
+    Check(Math.Abs(Calibration.Leak(0.012, 0.002, 0.1) - 0.1) < 1e-9 && Calibration.Leak(0.01, 0.002, 0.001) == 0, "Lek headset berekenen");
+    var tone = Calibration.Tone(440, 1, 0.15);
+    Check(Math.Abs(Util.Rms(tone) - 0.15 / Math.Sqrt(2)) < 0.005, $"Testtoon: {Util.Rms(tone):0.000}");
+    // drempels doorgegeven aan knippen en kanaalherkenning
+    var chq = new Chunker((_, _, _, _, _) => { }) { MinLevel = quiet.Threshold * quiet.Gain };
+    var sa = new SystemAudio { MicMin = 0.001, LeakRatio = 0.5 };
+    var tags = string.Concat(Enumerable.Range(0, 20).Select(_ => sa.Classify(0.0002, 0))) + sa.Classify(0.003, 0) + sa.Classify(0.03, 0.08);
+    Check(chq.MinLevel < quiet.Speech * quiet.Gain * 0.5 && tags.EndsWith("ms"), $"Gekalibreerde drempels in knippen en kanaalherkenning: {tags[^2..]}");
+}
+
+// 6. Claude-aanvraag zoals ze echt verstuurd wordt (naar een lokale nepserver)
+Environment.SetEnvironmentVariable("NOTULIST_FAKE", null);
+var listener = new HttpListener();
+var port = 18000 + Random.Shared.Next(1000);
+listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+listener.Start();
+string? seenBody = null, seenBeta = null, seenPath = null;
+_ = Task.Run(async () =>
+{
+    var ctx = await listener.GetContextAsync();
+    seenPath = ctx.Request.Url!.AbsolutePath;
+    seenBeta = ctx.Request.Headers["anthropic-beta"];
+    seenBody = await new StreamReader(ctx.Request.InputStream).ReadToEndAsync();
+    ctx.Response.ContentType = "text/event-stream";
+    var sse = string.Join("\n", [
+        "event: message_start", """data: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":123,"output_tokens":1}}}""", "",
+        "event: content_block_start", """data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}""", "",
+        "event: content_block_delta", """data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"### 1. Opening\n"}}""", "",
+        "event: content_block_delta", """data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Niet besproken."}}""", "",
+        "event: content_block_stop", """data: {"type":"content_block_stop","index":0}""", "",
+        "event: message_delta", """data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":9}}""", "",
+        "event: message_stop", """data: {"type":"message_stop"}""", "", ""]);
+    var b = Encoding.UTF8.GetBytes(sse);
+    await ctx.Response.OutputStream.WriteAsync(b);
+    ctx.Response.Close();
+});
+Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", $"http://127.0.0.1:{port}");
+Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", "test-nepsleutel");
+try
+{
+    var text = await Claude.Write("Schrijf het verslag.");
+    Check(text == "### 1. Opening\nNiet besproken.", "Claude: gestreamde tekst samengevoegd");
+}
+catch (Exception e) { Check(false, "Claude-aanroep: " + e.Message); }
+Console.WriteLine($"     pad: {seenPath}  beta: {seenBeta}\n     body: {seenBody}");
+var body = JsonNode.Parse(seenBody ?? "{}")!;
+Check(seenPath == "/v1/messages" && seenBeta == "server-side-fallback-2026-07-01" && body["model"]?.ToString() == "claude-opus-5-5"
+      && body["fallbacks"]?.ToString() == "default" && body["output_config"]?["effort"]?.ToString() == "high"
+      && body["stream"]?.GetValue<bool>() == true && body["max_tokens"]?.GetValue<int>() == 64000, "Claude: aanvraag heeft de juiste vorm");
+
+// 9. Instellingen: taal en API-sleutels
+Console.WriteLine("\n9. Instellingen: taal en sleutels");
+string TaskText() => string.Concat(Prompts.TranscribeParts(new byte[44], "An", "", new Dictionary<string, byte[]>())
+    .Select(p => p?["text"]?.ToString() ?? ""));
+Check(Language.Meeting.Code == "nl-BE" && TaskText().Contains("Nederlandstalige (Vlaamse)") && !TaskText().Contains("vertaal niets"),
+      "Taal: standaard Vlaams, zonder vertaalregel");
+Check(Language.WriteRule() == "Schrijf in het Nederlands.", "Taal: standaard schrijftaal Nederlands");
+Config.Set("language", "en");
+Check(TaskText().Contains("Engelstalige") && TaskText().Contains("in het Engels; vertaal niets") && TaskText().Contains("\"Onbekend:\" en \"[stilte]\""),
+      "Taal: Engelse vergadering, niet vertalen, vaste markeringen");
+Check(Language.Output == "Engels" && Language.WriteRule().Contains("Schrijf in het Engels, ook de koppen"), "Taal: schrijftaal volgt de vergadering");
+Config.Set("output_language", "nl");
+Check(Language.Output == "Nederlands" && Language.WriteRule() == "Schrijf in het Nederlands.", "Taal: Engelse vergadering, Nederlands verslag");
+Config.Set("language", "multi");
+Config.Set("output_language", "");
+Check(TaskText().Contains("telkens in de taal waarin gesproken wordt") && Language.Output == "Nederlands", "Taal: meertalig");
+Config.Set("language", "nl-BE");
+Check(Keys.ProcessOnly, "Sleutels: testmodus schrijft alleen in dit proces");
+var userBefore = Environment.GetEnvironmentVariable("NOTULIST_TEST_KEY", EnvironmentVariableTarget.User);
+Keys.Set("NOTULIST_TEST_KEY", "  abc123  ");
+Check(Keys.Env("NOTULIST_TEST_KEY") == "abc123" && Keys.Describe(Keys.Env("NOTULIST_TEST_KEY")) == "ingesteld", "Sleutels: bewaren (bijgesneden)");
+Keys.Set("NOTULIST_TEST_KEY", null);
+Check(Keys.Env("NOTULIST_TEST_KEY") is null && Keys.Describe(null) == "niet ingesteld", "Sleutels: verwijderen");
+Check(Environment.GetEnvironmentVariable("NOTULIST_TEST_KEY", EnvironmentVariableTarget.User) == userBefore, "Sleutels: Windows-omgeving niet aangeraakt");
+var fakeWas = Environment.GetEnvironmentVariable("NOTULIST_FAKE");
+Environment.SetEnvironmentVariable("NOTULIST_FAKE", "1");               // de Claude-test hierboven zet de testmodus uit
+Check(await Gemini.CheckKey("x") is null && await Claude.CheckKey("x") is null, "Sleutels: testen in testmodus");
+Environment.SetEnvironmentVariable("NOTULIST_FAKE", fakeWas);
+Check(Config.Default("language")?.ToString() == "nl-BE" && Config.Default("bestaat_niet") is null, "Config: standaardwaarden");
+
+Console.WriteLine(fails == 0 ? "\nALLES OK" : $"\n{fails} FOUT(EN)");
+return fails;

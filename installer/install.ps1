@@ -1,0 +1,104 @@
+<#
+  Notulist (WinUI) installeren op deze laptop. Geen Python of .NET nodig: alles zit in de map app\.
+    install.cmd                  dubbelklik (installeren of bijwerken)
+    install.ps1 -Uninstall       verwijderen (vergaderingen in Documenten\Notulist blijven staan)
+  Opties voor tests: -InstallDir <map>  -NoShortcuts  -NoKey
+#>
+param(
+    [switch]$Uninstall,
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Notulist WinUI'),
+    [switch]$NoShortcuts,
+    [switch]$NoKey
+)
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$shortcutDirs = @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'))
+
+function Write-Step($t) { Write-Host "`n> $t" -ForegroundColor Cyan }
+
+function Ask-Key($var, $what, $url, $extra) {
+    if ([Environment]::GetEnvironmentVariable($var, 'User')) { Write-Host "Er is al een sleutel ingesteld ($var)."; return }
+    Write-Host "Maak een sleutel op $url"
+    if ($extra) { Write-Host $extra }
+    $sec = Read-Host "Plak hier je $what-sleutel (of druk Enter om over te slaan)" -AsSecureString
+    $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+    if ($key.Trim()) {
+        [Environment]::SetEnvironmentVariable($var, $key.Trim(), 'User')
+        Write-Host 'Sleutel opgeslagen voor deze Windows-gebruiker.'
+    } else {
+        Write-Host "Overgeslagen. Later instellen met:  setx $var `"jouw-sleutel`"" -ForegroundColor Yellow
+    }
+}
+
+if ($Uninstall) {
+    Write-Step 'Notulist verwijderen'
+    Get-Process Notulist -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" } | Stop-Process -Force
+    if (-not $NoShortcuts) {
+        foreach ($d in $shortcutDirs) {
+            $l = Join-Path $d 'Notulist.lnk'
+            if ((Test-Path $l) -and ((New-Object -ComObject WScript.Shell).CreateShortcut($l).TargetPath -like "$InstallDir*")) { Remove-Item $l }
+        }
+    }
+    if (Test-Path $InstallDir) {
+        Set-Location $env:TEMP
+        Remove-Item -Recurse -Force $InstallDir
+        Write-Host "Verwijderd: $InstallDir"
+    }
+    Write-Host 'Je vergaderingen in Documenten\Notulist en je instellingen (%LOCALAPPDATA%\Notulist) zijn NIET verwijderd.'
+    if (-not $NoKey) {
+        foreach ($v in 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY') {
+            if ([Environment]::GetEnvironmentVariable($v, 'User')) {
+                $a = Read-Host "Ook de opgeslagen sleutel $v verwijderen? (j/N)"
+                if ($a -match '^[jJyY]') { [Environment]::SetEnvironmentVariable($v, $null, 'User'); Write-Host 'Sleutel verwijderd.' }
+            }
+        }
+    }
+    Write-Host "`nNotulist is verwijderd." -ForegroundColor Green
+    exit 0
+}
+
+$ver = (Get-Item (Join-Path $here 'app\Notulist.exe')).VersionInfo.ProductVersion
+Write-Host "Notulist $ver installeren" -ForegroundColor Green
+if ([Environment]::OSVersion.Version.Build -lt 19041) {
+    Write-Host 'Notulist vraagt Windows 10 versie 2004 of nieuwer.' -ForegroundColor Red
+    exit 1
+}
+
+# 1. Bestanden kopiëren (een draaiende Notulist eerst sluiten)
+Write-Step "Bestanden kopiëren naar $InstallDir"
+$running = Get-Process Notulist -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" }
+if ($running) {
+    Read-Host 'Notulist is nog open. Sluit het venster en druk dan Enter'
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep 1
+}
+if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
+New-Item -ItemType Directory -Force $InstallDir | Out-Null
+Copy-Item (Join-Path $here 'app\*') $InstallDir -Recurse -Force
+foreach ($f in 'install.ps1', 'uninstall.cmd', 'LEESMIJ.txt') { Copy-Item (Join-Path $here $f) $InstallDir -Force }
+Write-Host ("{0} bestanden" -f (Get-ChildItem $InstallDir -Recurse -File).Count)
+
+# 2. Snelkoppelingen
+if (-not $NoShortcuts) {
+    Write-Step 'Snelkoppelingen maken'
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($dir in $shortcutDirs) {
+        $lnk = $shell.CreateShortcut((Join-Path $dir 'Notulist.lnk'))
+        $lnk.TargetPath = Join-Path $InstallDir 'Notulist.exe'
+        $lnk.WorkingDirectory = $InstallDir
+        $lnk.IconLocation = (Join-Path $InstallDir 'Notulist.exe') + ',0'
+        $lnk.Description = 'Notulist: vergadering transcriberen, samenvatting en verslag'
+        $lnk.Save()
+        Write-Host "  $dir\Notulist.lnk"
+    }
+}
+
+# 3. API-sleutels
+if (-not $NoKey) {
+    Write-Step 'Gemini API-sleutel (nodig voor de transcriptie)'
+    Ask-Key 'GEMINI_API_KEY' 'Gemini' 'https://aistudio.google.com/apikey' 'Zet facturering aan op dat project: in het gratis abonnement gebruikt Google je audio om zijn producten te verbeteren.'
+    Write-Step 'Anthropic API-sleutel (optioneel: alleen als Claude de samenvatting of het verslag schrijft)'
+    Ask-Key 'ANTHROPIC_API_KEY' 'Anthropic' 'https://console.anthropic.com' 'Een Claude Pro/Max-abonnement dekt API-gebruik niet; je laadt daar apart tegoed op.'
+}
+
+Write-Host "`nKlaar! Start Notulist via de snelkoppeling op het bureaublad of in het Startmenu." -ForegroundColor Green

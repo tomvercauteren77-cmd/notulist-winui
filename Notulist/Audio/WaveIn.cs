@@ -1,0 +1,298 @@
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Notulist;
+
+/// <summary>Microfoon opnemen via winmm waveIn: 16 kHz, mono, 16-bit, buffers van 100 ms.</summary>
+public sealed class Recorder
+{
+    public const uint WaveMapper = 0xFFFFFFFF;          // Windows-standaardapparaat
+    const int Frame = 1600;                             // 100 ms
+    const uint WhdrDone = 0x1;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WaveInCaps
+    {
+        public ushort wMid, wPid;
+        public uint vDriverVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szPname;
+        public uint dwFormats;
+        public ushort wChannels, wReserved1;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WaveFormatEx
+    {
+        public ushort wFormatTag, nChannels;
+        public uint nSamplesPerSec, nAvgBytesPerSec;
+        public ushort nBlockAlign, wBitsPerSample, cbSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WaveHdr
+    {
+        public IntPtr lpData;
+        public uint dwBufferLength, dwBytesRecorded;
+        public IntPtr dwUser;
+        public uint dwFlags, dwLoops;
+        public IntPtr lpNext, reserved;
+    }
+
+    [DllImport("winmm.dll")] static extern uint waveInGetNumDevs();
+    [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int waveInGetDevCapsW(UIntPtr id, ref WaveInCaps caps, uint size);
+    [DllImport("winmm.dll")] static extern int waveInOpen(out IntPtr h, uint id, ref WaveFormatEx fmt, IntPtr cb, IntPtr inst, uint flags);
+    [DllImport("winmm.dll")] static extern int waveInPrepareHeader(IntPtr h, IntPtr hdr, uint size);
+    [DllImport("winmm.dll")] static extern int waveInUnprepareHeader(IntPtr h, IntPtr hdr, uint size);
+    [DllImport("winmm.dll")] static extern int waveInAddBuffer(IntPtr h, IntPtr hdr, uint size);
+    [DllImport("winmm.dll")] static extern int waveInStart(IntPtr h);
+    [DllImport("winmm.dll")] static extern int waveInReset(IntPtr h);
+    [DllImport("winmm.dll")] static extern int waveInClose(IntPtr h);
+    [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int waveInGetErrorTextW(int err, StringBuilder text, uint size);
+
+    /// <summary>[(apparaat-id, naam)], met als eerste het Windows-standaardapparaat.</summary>
+    public static List<(uint Id, string Name)> ListDevices()
+    {
+        var outl = new List<(uint, string)> { (WaveMapper, "Standaardmicrofoon (Windows)") };
+        var n = waveInGetNumDevs();
+        for (uint i = 0; i < n; i++)
+        {
+            var caps = new WaveInCaps();
+            if (waveInGetDevCapsW((UIntPtr)i, ref caps, (uint)Marshal.SizeOf<WaveInCaps>()) == 0)
+                outl.Add((i, caps.szPname));
+        }
+        return outl;
+    }
+
+    static void Check(int res, string what)
+    {
+        if (res == 0) return;
+        var sb = new StringBuilder(256);
+        waveInGetErrorTextW(res, sb, 256);
+        throw new InvalidOperationException($"{what}: {(sb.Length > 0 ? sb.ToString() : res.ToString())}");
+    }
+
+    readonly uint _device;
+    readonly Action<byte[]> _onData;
+    readonly int _nBuffers;
+    volatile bool _run;
+    Thread? _thread;
+    string? _error;
+    readonly ManualResetEventSlim _opened = new();
+
+    public Recorder(uint deviceId, Action<byte[]> onData, int nBuffers = 12)
+    {
+        _device = deviceId;
+        _onData = onData;
+        _nBuffers = nBuffers;
+    }
+
+    public void Start()
+    {
+        _run = true;
+        _thread = new Thread(Loop) { IsBackground = true, Name = "opname" };
+        _thread.Start();
+        _opened.Wait(3000);
+        if (_error != null) throw new InvalidOperationException(_error);
+    }
+
+    public void Stop()
+    {
+        _run = false;
+        _thread?.Join(3000);
+    }
+
+    void Loop()
+    {
+        var hdrSize = (uint)Marshal.SizeOf<WaveHdr>();
+        var fmt = new WaveFormatEx
+        {
+            wFormatTag = 1, nChannels = 1, nSamplesPerSec = Util.SR, nAvgBytesPerSec = Util.SR * 2,
+            nBlockAlign = 2, wBitsPerSample = 16, cbSize = 0,
+        };
+        IntPtr h = IntPtr.Zero;
+        var hdrs = new List<IntPtr>();
+        var bufs = new List<IntPtr>();
+        try
+        {
+            Check(waveInOpen(out h, _device, ref fmt, IntPtr.Zero, IntPtr.Zero, 0), "Microfoon openen");
+            for (int i = 0; i < _nBuffers; i++)
+            {
+                var buf = Marshal.AllocHGlobal(Frame * 2);
+                var hdr = Marshal.AllocHGlobal((int)hdrSize);
+                Marshal.StructureToPtr(new WaveHdr { lpData = buf, dwBufferLength = Frame * 2 }, hdr, false);
+                bufs.Add(buf);
+                hdrs.Add(hdr);
+                Check(waveInPrepareHeader(h, hdr, hdrSize), "Buffer voorbereiden");
+                Check(waveInAddBuffer(h, hdr, hdrSize), "Buffer toevoegen");
+            }
+            Check(waveInStart(h), "Opname starten");
+        }
+        catch (Exception e)
+        {
+            _error = e.Message;
+            _opened.Set();
+            if (h != IntPtr.Zero) waveInClose(h);
+            Free(hdrs, bufs);
+            return;
+        }
+        _opened.Set();
+        int idx = 0;
+        try
+        {
+            while (_run)
+            {
+                var hdr = hdrs[idx];
+                var w = Marshal.PtrToStructure<WaveHdr>(hdr);
+                if ((w.dwFlags & WhdrDone) != 0)
+                {
+                    var data = new byte[w.dwBytesRecorded];
+                    Marshal.Copy(w.lpData, data, 0, data.Length);
+                    waveInAddBuffer(h, hdr, hdrSize);
+                    idx = (idx + 1) % _nBuffers;
+                    if (data.Length > 0)
+                    {
+                        try { _onData(data); }
+                        catch (Exception e) { Log.Write("opname: " + e.Message); }
+                    }
+                }
+                else Thread.Sleep(15);
+            }
+        }
+        finally
+        {
+            waveInReset(h);
+            foreach (var hdr in hdrs) waveInUnprepareHeader(h, hdr, hdrSize);
+            waveInClose(h);
+            Free(hdrs, bufs);
+        }
+    }
+
+    static void Free(List<IntPtr> hdrs, List<IntPtr> bufs)
+    {
+        foreach (var p in hdrs.Concat(bufs)) Marshal.FreeHGlobal(p);
+    }
+}
+
+/// <summary>Knipt de audiostroom op een stilte na minSec, uiterlijk na maxSec.</summary>
+public sealed class Chunker
+{
+    const int Frame = 1600;
+    readonly Action<int, double, byte[], bool, string?> _onChunk;
+    readonly int _min, _max;
+    readonly List<byte> _buf = new();
+    readonly MemoryStream _parts = new();
+    readonly List<(int Bytes, char Tag)> _tagQ = new();      // kanaal per binnengekomen stuk
+    readonly StringBuilder _tags = new();                    // kanaal per 100 ms van het huidige stuk
+    bool _anyTag;
+    readonly Queue<byte[]> _recent = new();       // laatste 3 s, voor stemvoorbeelden
+    readonly object _lock = new();
+    int _len, _total, _seq, _silentRun, _speech;
+    double _floor = 0.02;
+
+    public double Level { get; private set; }
+
+    /// <summary>Ondergrens voor "spraak" bij het knippen (na de microfoontest: tussen ruis en spraak in).</summary>
+    public double MinLevel { get; set; } = 0.006;
+
+    /// <param name="startSeq">eerste volgnummer (na een herstel: verder nummeren)</param>
+    /// <param name="startSamples">al opgenomen tijd in monsters (na een herstel)</param>
+    public Chunker(Action<int, double, byte[], bool, string?> onChunk, double minSec = 15, double maxSec = 30,
+                   int startSeq = 0, int startSamples = 0)
+    {
+        _onChunk = onChunk;
+        _seq = startSeq;
+        _total = startSamples;
+        _min = (int)(minSec * Util.SR);
+        _max = (int)(maxSec * Util.SR);
+    }
+
+    /// <param name="tag">kanaal van dit stuk ('m', 's', 'b', '-'), of null als dat niet gekend is</param>
+    public void Push(byte[] pcm, char? tag = null)
+    {
+        lock (_lock)
+        {
+            _buf.AddRange(pcm);
+            _tagQ.Add((pcm.Length, tag ?? '?'));
+            if (tag != null) _anyTag = true;
+            while (_buf.Count >= Frame * 2)
+            {
+                var f = _buf.GetRange(0, Frame * 2).ToArray();
+                _buf.RemoveRange(0, Frame * 2);
+                OnFrame(f, TakeTag(Frame * 2));
+            }
+        }
+    }
+
+    /// <summary>Kanaal van het volgende frame: het kanaal van het binnengekomen stuk waar het frame begint.</summary>
+    char TakeTag(int bytes)
+    {
+        char t = _tagQ.Count > 0 ? _tagQ[0].Tag : '?';
+        while (bytes > 0 && _tagQ.Count > 0)
+        {
+            var (b, tg) = _tagQ[0];
+            if (b > bytes) { _tagQ[0] = (b - bytes, tg); bytes = 0; }
+            else { _tagQ.RemoveAt(0); bytes -= b; }
+        }
+        return t;
+    }
+
+    void OnFrame(byte[] f, char tag)
+    {
+        _tags.Append(tag);
+        var r = Util.Rms(f);
+        _floor = r < _floor ? r : _floor * 1.003 + 1e-6;
+        var silent = r < Math.Max(MinLevel, _floor * 3);
+        _silentRun = silent ? _silentRun + 1 : 0;
+        if (!silent) _speech++;
+        Level = r;
+        _parts.Write(f);
+        _recent.Enqueue(f);
+        while (_recent.Count > 30) _recent.Dequeue();
+        _len += Frame;
+        if ((_len >= _min && _silentRun >= 4) || _len >= _max) Cut();
+    }
+
+    void Cut()
+    {
+        if (_len == 0) return;
+        var pcm = _parts.ToArray();
+        int seq = _seq++;
+        double start = _total / (double)Util.SR;
+        bool silent = _speech < 3;
+        string? tags = _anyTag ? _tags.ToString() : null;
+        _total += _len;
+        _parts.SetLength(0);
+        _tags.Clear();
+        _len = 0;
+        _speech = 0;
+        _onChunk(seq, start, pcm, silent, tags);
+    }
+
+    public void Flush()
+    {
+        lock (_lock)
+        {
+            if (_buf.Count > 0)
+            {
+                var n = _buf.Count / 2 * 2;
+                _parts.Write(_buf.GetRange(0, n).ToArray());
+                _len += n / 2;
+                if (n >= Frame) _tags.Append(TakeTag(n));
+                _buf.Clear();
+            }
+            _tagQ.Clear();
+            Cut();
+        }
+    }
+
+    public byte[] RecentAudio(double seconds)
+    {
+        lock (_lock)
+            return _recent.Skip(Math.Max(0, _recent.Count - (int)(seconds * 10))).SelectMany(x => x).ToArray();
+    }
+
+    public double Seconds
+    {
+        get { lock (_lock) return (_total + _len) / (double)Util.SR; }
+    }
+}

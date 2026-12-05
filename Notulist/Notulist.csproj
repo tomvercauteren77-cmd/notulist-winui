@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>Notulist</RootNamespace>
+    <AssemblyName>Notulist</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <!-- Geen MSIX: een gewone .exe-map, met de Windows App SDK en .NET mee ingepakt -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Version>2.7.0</Version>
+    <Product>Notulist</Product>
+    <SatelliteResourceLanguages>nl;en</SatelliteResourceLanguages>
+    <ApplicationIcon>Assets\notulist.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- alleen WinUI (zonder de AI/ML/Search-onderdelen van het volledige pakket: scheelt ~60 MB) -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.6.5" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+    <PackageReference Include="Anthropic" Version="13.14.0" />
+    <!-- computergeluid opvangen (WASAPI-loopback) voor online vergaderingen -->
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\notulist.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Help.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

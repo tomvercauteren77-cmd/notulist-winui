@@ -1,0 +1,1791 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Pickers;
+using Windows.System;
+using Windows.UI;
+
+namespace Notulist;
+
+public sealed partial class MainWindow : Window
+{
+    const int VoiceSeconds = 8;            // stemvoorbeeld: 2 s voor de klik + 6 s erna
+    const string FinalHint = "Na het stoppen maakt Notulist een transcriptie met sprekernamen en daarna de samenvatting of het verslag.";
+
+    // kleuren per thema (licht/donker), gedefinieerd in App.xaml
+    static SolidColorBrush Rec => Sc("RecTextBrush");
+    static SolidColorBrush RecFaint => Sc("RecFaintBrush");
+    static SolidColorBrush RecSoft => Sc("RecSoftBrush");
+    static SolidColorBrush WarnBg => Sc("WarnBgBrush");
+    static SolidColorBrush WarnFg => Sc("WarnFgBrush");
+    static SolidColorBrush OkFg => Sc("OkFgBrush");
+    static SolidColorBrush PauseBg => Sc("PauseBgBrush");
+    static SolidColorBrush CurrentBg => Sc("CurrentBgBrush");
+    static SolidColorBrush CurrentFg => Sc("CurrentFgBrush");
+    static Brush Res(string key) => (Brush)Application.Current.Resources[key];
+    static SolidColorBrush Sc(string key) => (SolidColorBrush)Application.Current.Resources[key];
+
+    Meeting? _meeting;
+    Recorder? _recorder;
+    SystemAudio? _system;
+    Chunker? _chunker;
+    bool _recording, _paused, _stopped, _loading = true, _closing;
+    int _failed, _seenVersion = -1, _ticks, _pulse;
+    readonly Dictionary<string, (string Name, string Text)> _docs = new();
+    readonly HashSet<string> _shownDocs = new();
+    List<(uint Id, string Name)> _devices = new();
+    readonly List<string> _people;
+    readonly Dictionary<string, CheckBox> _present = new();
+    List<string> _agendaItems = new();
+    int? _agendaCurrent;
+    List<AgendaMark> _agendaPending = new();
+    readonly object _voiceLock = new();
+    (string Name, List<byte> Pcm, int Need)? _voiceCapture;
+    string _notesSaved = "";
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
+
+    // bewaking van de opname
+    readonly SignalWatch _micWatch = new(0.004), _sysWatch = new(0.002);
+    DateTime _lastAudio = DateTime.Now, _lastRestart = DateTime.MinValue;
+    bool _warned;
+
+    // naluisteren
+    readonly Player _player = new();
+
+    // acties en beslissingen (vóór de vergadering: de open acties van vorige keer)
+    List<ActionItem> _actions = new();
+    int _actionsSeen = -1;
+    bool _actionsDirty;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "notulist.ico");
+        if (File.Exists(icon)) AppWindow.SetIcon(icon);
+        AppWindow.TitleBar.PreferredTheme = TitleBarTheme.UseDefaultAppMode;   // titelbalk volgt licht/donker van Windows
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1400, 900));
+        if (AppWindow.Presenter is OverlappedPresenter op)
+        {
+            op.PreferredMinimumWidth = 1000;
+            op.PreferredMinimumHeight = 640;
+            op.Maximize();
+        }
+        AppWindow.Closing += OnClosing;
+
+        // instellingen in de bedieningselementen
+        PrepExpander.IsExpanded = true;
+        _people = new();
+        LoadSeriesList();
+        LoadScoped();
+        (Writer.IsClaude ? WriterClaude : WriterGemini).IsChecked = true;
+        VoicesCheck.IsChecked = Config.Bool("use_voices");
+        OwnNameBox.Text = Config.Str("own_name");
+        SystemAudioCheck.IsChecked = Config.Bool("system_audio");
+        OwnNameBox.Visibility = SystemAudioCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        RebuildAttendance();
+        RenderAgenda();
+        Render.Placeholder(LiveView, "De transcriptie verschijnt hier tijdens de vergadering, per 15 à 30 seconden.");
+        FinalText.Text = FinalHint;
+        SetStatus("Klaar om te starten");
+        LoadDevices();
+        ApplyMicProfile();
+        VoicesChanged();
+        ApplySeriesDocs();
+        _player.Stopped += () => DispatcherQueue.TryEnqueue(UpdatePlayerUi);
+        _loading = false;
+
+        // sneltoetsen
+        AddAccel(VirtualKey.S, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () =>
+        {
+            if (_recording) Stop_Click(this, new RoutedEventArgs());
+            else if (!_stopped) Start_Click(this, new RoutedEventArgs());
+        });
+        AddAccel(VirtualKey.P, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => { if (_recording) Pause_Click(this, new RoutedEventArgs()); });
+        AddAccel(VirtualKey.F8, VirtualKeyModifiers.None, AgendaNext);
+        AddAccel(VirtualKey.F1, VirtualKeyModifiers.None, ShowHelp);
+        AddAccel((VirtualKey)188, VirtualKeyModifiers.Control, () => _ = ShowSettings());     // Ctrl+, (komma)
+        var alt = new KeyboardAccelerator { Key = VirtualKey.T, Modifiers = VirtualKeyModifiers.Menu };
+        alt.Invoked += (_, e) => { InsertTime(); e.Handled = true; };
+        NotesBox.KeyboardAccelerators.Add(alt);
+        NotesBox.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+
+        _timer = DispatcherQueue.CreateTimer();
+        _timer.Interval = TimeSpan.FromMilliseconds(300);
+        _timer.Tick += (_, _) =>
+        {
+            try { UpdateTick(); }
+            catch (Exception e) { Log.Write("update-fout: " + e); }
+        };
+        _timer.Start();
+        Root.Loaded += OnLoaded;
+        UpdateButtons();
+        UpdatePrepSummary();
+    }
+
+    void AddAccel(VirtualKey key, VirtualKeyModifiers mods, Action act)
+    {
+        var a = new KeyboardAccelerator { Key = key, Modifiers = mods };
+        a.Invoked += (_, e) => { act(); e.Handled = true; };
+        Root.KeyboardAccelerators.Add(a);
+    }
+
+    async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        Root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+        var demo = Environment.GetEnvironmentVariable("NOTULIST_DEMO");     // alleen voor tests: "agenda.docx;vorig_verslag.docx"
+        if (!string.IsNullOrEmpty(demo))
+        {
+            var p = demo.Split(';');
+            await LoadDoc("agenda", p[0]);
+            if (p.Length > 1) await LoadDoc("vorig_verslag", p[1]);
+            foreach (var cb in _present.Values.Take(2)) cb.IsChecked = true;
+            AttendanceChanged();
+            AgendaMark(0);
+            AgendaMark(1);
+        }
+        // focus in het venster: zonder focus komen sneltoetsen (Ctrl+Shift+S, F8, F1) niet aan tot je eerst klikt
+        TitleBox.Focus(FocusState.Programmatic);
+        if (Keys.Gemini is null && !Gemini.Fake &&
+            await Ask("Geen Gemini API-sleutel", "Er is nog geen Gemini API-sleutel ingesteld. Zonder sleutel werkt de transcriptie niet. " +
+                      "Nu instellen?", "Instellingen openen", "Later"))
+            await ShowSettings();
+        await OfferRecovery();
+    }
+
+    // ------------------------------------------------------------------ herstel na een crash
+    async Task OfferRecovery()
+    {
+        List<(string Dir, string Title, DateTime Created, double Seconds)> open;
+        try { open = Meeting.FindUnfinished(); }
+        catch (Exception e)
+        {
+            Log.Write("herstel zoeken: " + e.Message);
+            return;
+        }
+        foreach (var u in open.Take(3))
+        {
+            var d = new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot, Title = "Vergadering niet afgerond",
+                Content = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = $"De opname van \"{u.Title}\" ({u.Created:dd-MM-yyyy HH:mm}) werd niet gestopt: Notulist of de computer " +
+                           $"viel uit, of ging in slaapstand. {Util.FmtT(u.Seconds)} opname is bewaard.\n\n" +
+                           "Verder opnemen: de opname loopt verder in dezelfde vergadering.\n" +
+                           "Stoppen en verwerken: transcriptie en verslag maken van wat er is.\n" +
+                           "Laten staan: niets doen; je kunt ze later openen via Vergadering openen.",
+                },
+                PrimaryButtonText = "Verder opnemen", SecondaryButtonText = "Stoppen en verwerken", CloseButtonText = "Laten staan",
+                DefaultButton = ContentDialogButton.Primary,
+            };
+            var r = await d.ShowAsync();
+            if (r == ContentDialogResult.None)
+            {
+                try { Meeting.Open(u.Dir).MarkStopped(); } catch (Exception e) { Log.Write("herstel: " + e.Message); }
+                continue;
+            }
+            Meeting m;
+            try { m = Meeting.Open(u.Dir, resume: true); }
+            catch (Exception e)
+            {
+                await Info("Notulist", "Kon de vergadering niet openen:\n" + e.Message);
+                continue;
+            }
+            LoadMeetingIntoUi(m, resume: true);
+            if (r == ContentDialogResult.Secondary)
+            {
+                _stopped = true;
+                UpdateButtons();
+                _meeting!.Finalize(OutputKind);
+            }
+            else SetStatus("✓ Vergadering hersteld: klik Verder opnemen");
+            return;
+        }
+    }
+
+    // ------------------------------------------------------------------ bestaande vergadering openen
+    void OpenMeetingMenu_Opening(object sender, object e)
+    {
+        OpenMeetingMenu.Items.Clear();
+        List<(string Dir, string Title)> recent;
+        try { recent = Meeting.Recent(15); }
+        catch { recent = new(); }
+        foreach (var (dir, title) in recent)
+        {
+            var date = Path.GetFileName(dir) is { Length: >= 15 } n && DateTime.TryParseExact(n[..15], "yyyy-MM-dd HHmm",
+                null, System.Globalization.DateTimeStyles.None, out var dt) ? dt.ToString("dd-MM-yyyy  ") : "";
+            var it = new MenuFlyoutItem { Text = date + title };
+            var d = dir;
+            it.Click += async (_, _) => await OpenMeeting(d);
+            OpenMeetingMenu.Items.Add(it);
+        }
+        if (recent.Count == 0) OpenMeetingMenu.Items.Add(new MenuFlyoutItem { Text = "(nog geen vergaderingen)", IsEnabled = false });
+        OpenMeetingMenu.Items.Add(new MenuFlyoutSeparator());
+        var other = new MenuFlyoutItem { Text = "Andere map…", Icon = new FontIcon { Glyph = "" } };
+        other.Click += async (_, _) =>
+        {
+            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var f = await picker.PickSingleFolderAsync();
+            if (f != null) await OpenMeeting(f.Path);
+        };
+        OpenMeetingMenu.Items.Add(other);
+    }
+
+    async Task OpenMeeting(string dir)
+    {
+        if (_recording)
+        {
+            await Info("Notulist", "Stop eerst de lopende opname.");
+            return;
+        }
+        if (_meeting is { Busy: true } && !await Ask("Notulist", "De verwerking loopt nog. Toch een andere vergadering openen?"))
+            return;
+        if (_meeting != null && !_stopped && _meeting.Snapshot().Chunks.Count > 0 &&
+            !await Ask("Notulist", "De huidige vergadering is nog niet verwerkt. Toch een andere openen? (Ze blijft bewaard.)"))
+            return;
+        try
+        {
+            var m = Meeting.Open(dir);
+            LoadMeetingIntoUi(m, resume: false);
+            SetStatus($"Geopend: {m.Title}");
+        }
+        catch (Exception e)
+        {
+            await Info("Notulist", "Kon de vergadering niet openen:\n" + e.Message);
+        }
+    }
+
+    /// <summary>Een geopende of herstelde vergadering in het venster zetten.</summary>
+    void LoadMeetingIntoUi(Meeting m, bool resume)
+    {
+        SaveActionsNow();
+        _player.Stop();
+        _loading = true;
+        try
+        {
+            if (m.Series != "" && Series.Exists(m.Series) && Series.Current != m.Series)
+            {
+                Series.Current = m.Series;
+                LoadSeriesList();
+                LoadScoped();
+            }
+            _meeting = m;
+            TitleBox.Text = m.Title;
+            if (m.OwnName != "") OwnNameBox.Text = m.OwnName;
+            MergePeople(Util.Names(m.Participants), m.Absent);
+            var present = Util.Names(m.Participants);
+            foreach (var (n, cb) in _present) cb.IsChecked = present.Contains(n);
+            GlossaryBox.Text = m.Glossary;
+            NotesBox.Text = m.Notes;
+            _notesSaved = m.Notes;
+            _docs.Clear();
+            foreach (var (k, v) in m.Docs) _docs[k] = ("uit de vergadering", v);
+            foreach (var k in new[] { "agenda", "vorig_verslag", "sjabloon" }) DocUi(k);
+            _agendaItems = _docs.TryGetValue("agenda", out var ag) ? Parse.Agenda(ag.Text) : new();
+            var marks = m.AgendaMarks;
+            _agendaCurrent = marks.Count > 0 && _agendaItems.IndexOf(marks[^1].Item) is int ix and >= 0 ? ix : null;
+            _agendaPending = new();
+            RenderAgenda();
+            _actions = m.GetActions();
+            _actionsSeen = -1;
+            foreach (var v in new[] { TranscriptView, SummaryView, ReportView }) v.Blocks.Clear();
+            _shownDocs.Clear();
+            _seenVersion = -1;
+            _failed = 0;
+            SetFinal(FinalHint);
+            var (seq, samples) = m.Position();
+            TimerText.Text = Util.FmtT(samples / (double)Util.SR);
+            if (resume)
+            {
+                _chunker = new Chunker(m.AddChunk, startSeq: seq, startSamples: samples);
+                _stopped = false;
+                Tabs.SelectedItem = TabLive;
+            }
+            else
+            {
+                _chunker = null;
+                _stopped = true;
+                Tabs.SelectedItem = m.Outputs.ContainsKey("verslag") ? TabReport : m.Outputs.ContainsKey("samenvatting") ? TabSummary : TabTranscript;
+            }
+        }
+        finally { _loading = false; }
+        RebuildVoiceButtons();
+        UpdatePrepSummary();
+        RebuildActions();
+        if (!resume) ShowOutputs();
+        UpdateTick();
+        UpdateButtons();
+    }
+
+    // ------------------------------------------------------------------ dialogen en meldingen
+    async Task<bool> Ask(string title, string text, string yes = "Ja", string no = "Nee")
+    {
+        var d = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = yes, CloseButtonText = no, DefaultButton = ContentDialogButton.Primary,
+        };
+        return await d.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    async Task Info(string title, string text)
+    {
+        var d = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+            CloseButtonText = "OK", DefaultButton = ContentDialogButton.Close,
+        };
+        await d.ShowAsync();
+    }
+
+    static string Kind(string msg) =>
+        msg.StartsWith('⚠') ? "warn" : msg.StartsWith('●') || msg.StartsWith("🎙") ? "rec" :
+        msg.StartsWith('⏸') ? "pause" : msg.StartsWith('✓') ? "ok" : "plain";
+
+    void SetStatus(string msg)
+    {
+        if (StatusText.Text == msg && StatusBorder.Tag is not null) return;
+        StatusBorder.Tag = true;
+        StatusText.Text = msg;
+        var k = Kind(msg);
+        StatusBorder.Background = k switch
+        {
+            "warn" => WarnBg, "rec" => RecSoft, "pause" => PauseBg, _ => new SolidColorBrush(Colors.Transparent),
+        };
+        StatusText.Foreground = k switch
+        {
+            "warn" => WarnFg, "rec" => Rec, "ok" => OkFg, "pause" => Res("TextFillColorPrimaryBrush"),
+            _ => Res("TextFillColorSecondaryBrush"),
+        };
+        StatusText.FontWeight = k is "warn" or "rec" ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+    }
+
+    void SetFinal(string msg, bool busy = false)
+    {
+        FinalText.Text = msg;
+        var k = Kind(msg);
+        FinalText.Foreground = k switch { "warn" => WarnFg, "ok" => OkFg, _ => Res("TextFillColorSecondaryBrush") };
+        BusyRing.IsActive = busy;
+        BusyRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ------------------------------------------------------------------ vergaderreeksen
+    const string NoSeries = "Geen reeks";
+
+    void LoadSeriesList()
+    {
+        var was = _loading;
+        _loading = true;
+        var items = new List<string> { NoSeries };
+        items.AddRange(Series.Names());
+        SeriesBox.ItemsSource = items;
+        SeriesBox.SelectedIndex = Math.Max(0, items.IndexOf(Series.Current));
+        _loading = was;
+    }
+
+    /// <summary>Deelnemers, niet verwacht, woordenlijst en samenvatting/verslag van de huidige reeks (of de algemene).</summary>
+    void LoadScoped()
+    {
+        var was = _loading;
+        _loading = true;
+        _people.Clear();
+        var pl = Series.List("people");
+        if (pl.Count == 0 && Series.Current == "") pl = Util.Names(Config.Str("participants"));
+        _people.AddRange(pl.Distinct());
+        _notExpected.Clear();
+        foreach (var n in Series.List("not_expected")) _notExpected.Add(n);
+        GlossaryBox.Text = Series.Str("glossary");
+        (Series.Str("output") == "verslag" ? OutReport : OutSummary).IsChecked = true;
+        TitleBox.PlaceholderText = Series.Current != "" ? $"{Series.Current} {DateTime.Now:d MMMM yyyy}" : "bv. Teamoverleg november";
+        _loading = was;
+        RebuildAttendance();
+    }
+
+    /// <summary>Vorig verslag, sjabloon en open acties van de reeks klaarzetten voor de volgende vergadering.</summary>
+    void ApplySeriesDocs()
+    {
+        var cur = Series.Current;
+        // wat de vorige reeks automatisch klaarzette, weghalen
+        foreach (var k in new[] { "vorig_verslag", "sjabloon" })
+            if (_docs.TryGetValue(k, out var d) && d.Name.StartsWith("reeks: ")) { _docs.Remove(k); DocUi(k); }
+        if (Series.LastReport(cur) is { } rep)
+        {
+            _docs["vorig_verslag"] = ("reeks: " + rep.Name, rep.Text);
+            DocUi("vorig_verslag");
+            var (present, absent) = Parse.Attendees(rep.Text);
+            MergePeople(present, absent);
+        }
+        if (Series.Template(cur) is { } tpl)
+        {
+            _docs["sjabloon"] = ("reeks: " + tpl.Name, tpl.Text);
+            DocUi("sjabloon");
+        }
+        _actions = Actions.CarryOver(Series.LastMeetingDir(cur));
+        RebuildActions();
+        UpdatePrepSummary();
+    }
+
+    void SeriesBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || SeriesBox.SelectedItem is not string s) return;
+        var name = s == NoSeries ? "" : s;
+        if (name == Series.Current) return;
+        // na een afgewerkte vergadering: andere reeks = nieuwe vergadering (de vorige blijft bewaard, zie Vergadering openen)
+        var fresh = LeaveFinishedMeeting();
+        Series.Current = name;
+        LoadScoped();
+        ApplySeriesDocs();
+        var open = _actions.Count(a => a.IsOpen);
+        SetStatus((fresh ? "Nieuwe vergadering · " : "") +
+                  (name == "" ? "Geen reeks: algemene deelnemers en woordenlijst"
+                              : $"Reeks {name}" + (Series.LastMeetingDir(name) != null ? $": vorig verslag klaargezet, {open} open actie(s)" : ": nog geen vorige vergadering")));
+    }
+
+    /// <summary>Reeks wisselen mag zonder vergadering, of na een afgewerkte vergadering die niet meer verwerkt wordt.</summary>
+    bool CanSwitchSeries => _meeting is null || (_stopped && !_recording && !_meeting.Busy);
+
+    /// <summary>Is er een afgewerkte vergadering geladen, begin dan een nieuwe. Geeft true als dat gebeurde.</summary>
+    bool LeaveFinishedMeeting()
+    {
+        if (_meeting is null) return false;
+        ResetForNewMeeting();
+        return true;
+    }
+
+    void SeriesMenu_Opening(object sender, object e)
+    {
+        SeriesMenu.Items.Clear();
+        var cur = Series.Current;
+        void Add(string text, string glyph, Func<Task> act, bool enabled = true)
+        {
+            var it = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled };
+            it.Click += async (_, _) => await act();
+            SeriesMenu.Items.Add(it);
+        }
+        var free = CanSwitchSeries;
+        Add("Nieuwe reeks…", "", NewSeries, free);
+        Add(cur != "" ? $"Reeks \"{cur}\" hernoemen…" : "Reeks hernoemen…", "", RenameSeries, free && cur != "");
+        Add(cur != "" ? $"Reeks \"{cur}\" verwijderen" : "Reeks verwijderen", "", DeleteSeries, free && cur != "");
+        SeriesMenu.Items.Add(new MenuFlyoutSeparator());
+        Add("Laatste vergadering van de reeks openen", "",
+            async () => { if (Series.LastMeetingDir(cur) is string d) await OpenMeeting(d); }, cur != "" && Series.LastMeetingDir(cur) != null);
+        if (!free)
+            SeriesMenu.Items.Add(new MenuFlyoutItem { Text = "(reeks wijzigen kan na het verwerken)", IsEnabled = false });
+    }
+
+    async Task<string?> AskName(string title, string start = "")
+    {
+        var box = new TextBox { Text = start, PlaceholderText = "bv. Teamoverleg, Kerkraad, Bestuur", Width = 320 };
+        var d = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = title, Content = box, PrimaryButtonText = "OK", CloseButtonText = "Annuleren",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectAll(); };
+        if (await d.ShowAsync() != ContentDialogResult.Primary) return null;
+        var n = box.Text.Trim();
+        if (n == "" || n == NoSeries) return null;
+        if (Series.Exists(n) && n != start)
+        {
+            await Info("Notulist", $"Er is al een reeks \"{n}\".");
+            return null;
+        }
+        return n;
+    }
+
+    async Task NewSeries()
+    {
+        if (await AskName("Nieuwe vergaderreeks") is not string n) return;
+        LeaveFinishedMeeting();
+        Series.Create(n, Series.Current);       // begint met de huidige deelnemers, woordenlijst en keuze
+        Series.Current = n;
+        if (_docs.TryGetValue("sjabloon", out var t))
+        {
+            Series.Set(n, "sjabloon", t.Text);
+            Series.Set(n, "sjabloon_naam", t.Name.Replace("reeks: ", ""));
+        }
+        LoadSeriesList();
+        LoadScoped();
+        ApplySeriesDocs();
+        SetStatus($"✓ Reeks {n} gemaakt met de huidige deelnemers en woordenlijst");
+    }
+
+    async Task RenameSeries()
+    {
+        var cur = Series.Current;
+        if (cur == "" || await AskName("Reeks hernoemen", cur) is not string n || n == cur) return;
+        Series.Rename(cur, n);
+        LoadSeriesList();
+        LoadScoped();
+        SetStatus($"✓ Reeks hernoemd naar {n}");
+    }
+
+    async Task DeleteSeries()
+    {
+        var cur = Series.Current;
+        if (cur == "" || !await Ask("Reeks verwijderen?", $"De reeks \"{cur}\" verwijderen? Deelnemers, woordenlijst en sjabloon van deze reeks " +
+                                    "gaan verloren; de vergaderingen zelf blijven bewaard.", "Verwijderen", "Annuleren"))
+            return;
+        LeaveFinishedMeeting();
+        Series.Delete(cur);
+        LoadSeriesList();
+        LoadScoped();
+        ApplySeriesDocs();
+        SetStatus($"Reeks {cur} verwijderd");
+    }
+
+    // ------------------------------------------------------------------ voorbereiding
+    void PrepExpander_Changed(Expander sender, object args) => UpdatePrepSummary();
+
+    void UpdatePrepSummary()
+    {
+        if (PrepSummary is null || OutReport is null) return;          // tijdens het opbouwen van het venster
+        if (PrepExpander.IsExpanded)
+        {
+            PrepSummary.Text = "";
+            return;
+        }
+        var parts = new List<string>();
+        if (Series.Current != "") parts.Add("reeks " + Series.Current);
+        parts.Add($"{PresentList().Count} aanwezig");
+        var ne = _people.Count(n => _notExpected.Contains(n) && !PresentList().Contains(n));
+        if (ne > 0) parts.Add($"{ne} niet verwacht");
+        if (_docs.TryGetValue("agenda", out var a)) parts.Add("agenda: " + a.Name);
+        if (_docs.TryGetValue("vorig_verslag", out var v)) parts.Add("vorig verslag: " + v.Name);
+        if (_docs.ContainsKey("sjabloon")) parts.Add("sjabloon");
+        if (_actions.Count(a => a.IsOpen) is int oa and > 0) parts.Add($"{oa} open actie(s)");
+        parts.Add("na afloop: " + (OutReport.IsChecked == true ? "verslag" : "samenvatting") +
+                  (WriterClaude.IsChecked == true ? " (Claude)" : " (Gemini)"));
+        PrepSummary.Text = string.Join(", ", parts);
+    }
+
+    string OutputKind => OutReport.IsChecked == true ? "verslag" : "samenvatting";
+
+    void Output_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        Series.SetScoped("output", OutputKind);
+        UpdatePrepSummary();
+    }
+
+    async void Writer_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var w = WriterClaude.IsChecked == true ? "claude" : "gemini";
+        if (w == "claude" && !Gemini.Fake && Claude.Unavailable() is string reason)
+        {
+            _loading = true;
+            WriterGemini.IsChecked = true;
+            _loading = false;
+            w = "gemini";
+            await Info("Claude niet beschikbaar", reason + "\n\nGemini blijft de samenvatting en het verslag schrijven.");
+        }
+        Config.Set("writer", w);
+        SetStatus($"Samenvatting en verslag worden geschreven door {Writer.Label}");
+        UpdatePrepSummary();
+    }
+
+    void GlossaryBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loading) return;
+        var g = GlossaryBox.Text.Replace("\r\n", "\n").Replace('\r', '\n');   // WinUI-tekstvak gebruikt \r
+        Series.SetScoped("glossary", g);
+        if (_meeting != null && !_meeting.Busy) _meeting.Glossary = g;
+    }
+
+    // aanwezigheid
+    List<string> PresentList() => _people.Where(n => _present.TryGetValue(n, out var cb) && cb.IsChecked == true).ToList();
+    List<string> AbsentList() => _people.Except(PresentList()).Where(n => !_notExpected.Contains(n)).ToList();
+
+    // Niet verwacht: blijft in de lijst (met stemvoorbeeld), maar staat niet bij aanwezig of afwezig en komt dus niet in
+    // het verslag. Wordt bewaard tot je het omdraait (rechtsklik), want dezelfde lijst dient voor verschillende vergaderingen.
+    readonly HashSet<string> _notExpected = new();
+
+    void SetNotExpected(string name, bool on)
+    {
+        if (on)
+        {
+            _notExpected.Add(name);
+            if (_present.TryGetValue(name, out var cb)) cb.IsChecked = false;
+        }
+        else _notExpected.Remove(name);
+        Series.SetScoped("not_expected", _people.Where(_notExpected.Contains));
+        RebuildAttendance();
+        SetStatus(on ? $"{name}: niet verwacht (komt niet in het verslag)" : $"{name}: weer verwacht");
+    }
+    string ParticipantsText() => string.Join("\n", PresentList());
+
+    void RebuildAttendance()
+    {
+        var old = _present.ToDictionary(kv => kv.Key, kv => kv.Value.IsChecked == true);
+        AttendanceGrid.Children.Clear();
+        _present.Clear();
+        AttendanceEmpty.Visibility = _people.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var n in _people)
+        {
+            var nm = n;
+            var cb = new CheckBox { Content = n, IsChecked = old.GetValueOrDefault(n), MinWidth = 0 };
+            cb.Click += (_, _) =>
+            {
+                if (cb.IsChecked == true && _notExpected.Contains(nm)) SetNotExpected(nm, false);   // toch aanwezig
+                else AttendanceChanged();
+            };
+            var menu = new MenuFlyout();
+            var neItem = new ToggleMenuFlyoutItem { Text = "Niet verwacht (niet in het verslag)",IsChecked = _notExpected.Contains(n) };
+            neItem.Click += (_, _) => SetNotExpected(nm, neItem.IsChecked);
+            menu.Items.Add(neItem);
+            menu.Items.Add(new MenuFlyoutSeparator());
+            if (_notExpected.Contains(n))
+            {
+                cb.Opacity = 0.45;
+                ToolTipService.SetToolTip(cb, $"{n} wordt niet verwacht: niet bij aanwezig of afwezig in het verslag. Rechtsklik om dat te wijzigen.");
+            }
+            var item = new MenuFlyoutItem { Text = $"{n} uit de lijst verwijderen", Icon = new FontIcon { Glyph = "" } };
+            var name = n;
+            item.Click += (_, _) => RemovePerson(name);
+            menu.Items.Add(item);
+            cb.ContextFlyout = menu;
+            _present[n] = cb;
+            AttendanceGrid.Children.Add(cb);
+        }
+        AttendanceChanged();
+    }
+
+    void AddPerson_Click(object sender, RoutedEventArgs e) => AddPerson(AddPersonBox.Text);
+
+    void AddPersonBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            AddPerson(AddPersonBox.Text);
+            e.Handled = true;
+        }
+    }
+
+    void AddPerson(string raw)
+    {
+        var name = raw.Trim();
+        if (name == "") return;
+        if (!_people.Contains(name))
+        {
+            _people.Add(name);
+            Series.SetScoped("people", _people);
+        }
+        RebuildAttendance();
+        _present[name].IsChecked = true;
+        AddPersonBox.Text = "";
+        AttendanceChanged();
+    }
+
+    void RemovePerson(string name)
+    {
+        if (_people.Remove(name))
+        {
+            Series.SetScoped("people", _people);
+            RebuildAttendance();
+        }
+    }
+
+    void AttendanceChanged()
+    {
+        if (_meeting != null && !_meeting.Busy && !_loading) _meeting.SetAttendance(PresentList(), AbsentList());
+        RebuildVoiceButtons();
+        UpdatePrepSummary();
+    }
+
+    List<string> MergePeople(List<string> present, List<string> absent)
+    {
+        var added = present.Concat(absent).Where(n => !_people.Contains(n)).ToList();
+        if (added.Count > 0)
+        {
+            _people.AddRange(added);
+            Series.SetScoped("people", _people);
+            RebuildAttendance();
+        }
+        return added;
+    }
+
+    // documenten
+    async void PickDoc_Click(object sender, RoutedEventArgs e)
+    {
+        var kind = (string)((Button)sender).Tag;
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+        foreach (var ext in new[] { ".docx", ".txt", ".md" }) picker.FileTypeFilter.Add(ext);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var f = await picker.PickSingleFileAsync();
+        if (f != null) await LoadDoc(kind, f.Path);
+    }
+
+    async Task LoadDoc(string kind, string path)
+    {
+        string text;
+        try { text = DocxIO.ReadDocument(path); }
+        catch (Exception ex)
+        {
+            await Info("Notulist", "Kon het bestand niet lezen:\n" + ex.Message);
+            return;
+        }
+        if (text.Trim() == "") await Info("Notulist", "Het document lijkt leeg.");
+        _docs[kind] = (Path.GetFileName(path), text);
+        DocUi(kind);
+        _meeting?.SetDoc(kind, text);
+        if (kind == "sjabloon")
+        {
+            if (Series.Current is { Length: > 0 } cur)
+            {
+                Series.Set(cur, "sjabloon", text);
+                Series.Set(cur, "sjabloon_naam", Path.GetFileName(path));
+            }
+            SetStatus("Sjabloon: het verslag volgt de opbouw en stijl van " + Path.GetFileName(path) +
+                      (Series.Current != "" ? $" (onthouden voor {Series.Current})" : ""));
+            return;
+        }
+        if (kind == "agenda")
+        {
+            _agendaItems = Parse.Agenda(text);
+            _agendaCurrent = null;
+            RenderAgenda();
+            SetStatus($"Agenda: {_agendaItems.Count} punten");
+            return;
+        }
+        var (present, absent) = Parse.Attendees(text);
+        if (present.Count + absent.Count > 0)
+        {
+            var added = MergePeople(present, absent);
+            SetStatus($"Deelnemers uit vorig verslag: {present.Count + absent.Count} namen" +
+                      (added.Count > 0 ? $" ({added.Count} nieuw)" : "") + "; vink aan wie aanwezig is");
+        }
+        else if (Keys.Gemini != null)
+        {
+            SetStatus("Deelnemers zoeken in het vorig verslag…");
+            List<string> p = [], a = [];
+            try { (p, a) = await Parse.AttendeesAi(text); }
+            catch (Exception ex) { Log.Write("deelnemers zoeken: " + ex.Message); }
+            MergePeople(p, a);
+            SetStatus(p.Count + a.Count > 0 ? $"Deelnemers uit vorig verslag: {p.Count + a.Count} namen"
+                                            : "Geen deelnemerslijst gevonden in het vorig verslag");
+        }
+    }
+
+    void ClearDoc_Click(object sender, RoutedEventArgs e)
+    {
+        var kind = (string)((Button)sender).Tag;
+        _docs.Remove(kind);
+        DocUi(kind);
+        _meeting?.SetDoc(kind, null);
+        if (kind == "sjabloon" && Series.Current is { Length: > 0 } cur) Series.Set(cur, "sjabloon", null);
+        if (kind == "agenda")
+        {
+            _agendaItems = new();
+            _agendaCurrent = null;
+            RenderAgenda();
+        }
+    }
+
+    void DocUi(string kind)
+    {
+        var (label, clear, pick) = kind switch
+        {
+            "agenda" => (AgendaFile, AgendaClear, AgendaPick),
+            "sjabloon" => (TemplateFile, TemplateClear, TemplatePick),
+            _ => (PrevFile, PrevClear, PrevPick),
+        };
+        if (_docs.TryGetValue(kind, out var d))
+        {
+            label.Text = d.Name;
+            label.Foreground = Res("TextFillColorPrimaryBrush");
+            label.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            clear.Visibility = Visibility.Visible;
+            pick.Content = "Ander…";
+        }
+        else
+        {
+            label.Text = "nog niet gekozen";
+            label.Foreground = Res("TextFillColorTertiaryBrush");
+            label.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+            clear.Visibility = Visibility.Collapsed;
+            pick.Content = "Kies…";
+        }
+        UpdatePrepSummary();
+    }
+
+    // stemvoorbeelden
+    void VoicesCheck_Click(object sender, RoutedEventArgs e) => VoicesChanged();
+
+    void VoicesChanged()
+    {
+        var on = VoicesCheck.IsChecked == true;
+        if (!_loading) Config.Set("use_voices", on);
+        if (_meeting != null) _meeting.UseVoices = on;
+        VoiceBar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        RebuildVoiceButtons();
+    }
+
+    void RebuildVoiceButtons()
+    {
+        if (VoiceBar.Visibility != Visibility.Visible) return;
+        VoiceButtons.Children.Clear();
+        var parts = PresentList();
+        var known = Voices.Known(ParticipantsText());
+        if (parts.Count == 0)
+            VoiceButtons.Children.Add(new TextBlock { Text = "(vink eerst de aanwezigen aan)", VerticalAlignment = VerticalAlignment.Center });
+        foreach (var n in parts)
+        {
+            var name = n;
+            var b = new Button { Content = (known.ContainsKey(n) ? "✓ " : "🎙 ") + n };
+            b.Click += (_, _) => CaptureVoice(name);
+            var menu = new MenuFlyout();
+            var del = new MenuFlyoutItem { Text = $"Stemvoorbeeld van {n} wissen" };
+            del.Click += (_, _) =>
+            {
+                Voices.Delete(name);
+                RebuildVoiceButtons();
+                SetStatus($"Stemvoorbeeld van {name} gewist");
+            };
+            menu.Items.Add(del);
+            b.ContextFlyout = menu;
+            VoiceButtons.Children.Add(b);
+        }
+    }
+
+    async void CaptureVoice(string name)
+    {
+        if (!(_recording && !_paused && _chunker != null))
+        {
+            await Info("Notulist", "Start eerst de opname. Klik dan op de naam terwijl die persoon spreekt.");
+            return;
+        }
+        lock (_voiceLock)
+            _voiceCapture = (name, new List<byte>(_chunker.RecentAudio(2.0)), VoiceSeconds * Util.SR * 2);
+        SetStatus($"🎙 Stem van {name} opnemen… blijf even luisteren ({VoiceSeconds - 2} s)");
+    }
+
+    void FinishVoice(string name, byte[] pcm)
+    {
+        if (Util.Rms(pcm) < 0.004)
+        {
+            SetStatus($"⚠ Stemvoorbeeld van {name} was te stil; probeer opnieuw terwijl {name} spreekt");
+            return;
+        }
+        Voices.Save(name, pcm);
+        _meeting?.SaveInfo();
+        RebuildVoiceButtons();
+        SetStatus($"✓ Stem van {name} bewaard; volgende stukken herkennen {name}");
+    }
+
+    // ------------------------------------------------------------------ microfoons
+    void LoadDevices()
+    {
+        try { _devices = Recorder.ListDevices(); }
+        catch (Exception e)
+        {
+            _devices = new();
+            SetStatus("⚠ Microfoons: " + e.Message);
+        }
+        var was = _loading;
+        _loading = true;
+        MicBox.ItemsSource = _devices.Select(d => d.Name).ToList();
+        var want = Config.Str("mic");
+        var idx = _devices.FindIndex(d => d.Name == want);
+        MicBox.SelectedIndex = idx >= 0 ? idx : (_devices.Count > 0 ? 0 : -1);
+        _loading = was;
+    }
+
+    void RefreshMics_Click(object sender, RoutedEventArgs e) => LoadDevices();
+
+    void MicBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_loading && MicBox.SelectedItem is string s) Config.Set("mic", s);
+        if (MicTestBtn is null) return;
+        ApplyMicProfile();
+        if (!_loading && _micProfile is null && !_recording)
+            SetStatus("Tip: test deze microfoon één keer met Testen; Notulist stemt de versterking er dan op af");
+    }
+
+    uint DeviceId() => MicBox.SelectedIndex >= 0 && MicBox.SelectedIndex < _devices.Count
+        ? _devices[MicBox.SelectedIndex].Id : Recorder.WaveMapper;
+
+    // ------------------------------------------------------------------ agenda
+    void RenderAgenda()
+    {
+        AgendaList.Items.Clear();
+        if (_agendaItems.Count == 0)
+        {
+            AgendaList.Items.Add(new TextBlock
+            {
+                Text = "Kies een agenda bij Voorbereiding; de punten verschijnen dan hier.",
+                Foreground = Res("TextFillColorTertiaryBrush"), TextWrapping = TextWrapping.Wrap, IsHitTestVisible = false,
+            });
+            return;
+        }
+        for (int i = 0; i < _agendaItems.Count; i++)
+        {
+            bool cur = i == _agendaCurrent, done = _agendaCurrent is int c && i < c;
+            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 4, 6, 4), CornerRadius = new CornerRadius(4) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            if (cur) row.Background = CurrentBg;
+            var mark = new TextBlock { Text = cur ? "▶" : done ? "✓" : "", Foreground = cur ? Render.AgendaBrush : Res("TextFillColorSecondaryBrush") };
+            var txt = new TextBlock
+            {
+                Text = _agendaItems[i], TextWrapping = TextWrapping.Wrap, FontSize = 15,
+                FontWeight = cur ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+                Foreground = cur ? CurrentFg : done ? Res("TextFillColorSecondaryBrush") : Res("TextFillColorPrimaryBrush"),
+            };
+            Grid.SetColumn(txt, 1);
+            row.Children.Add(mark);
+            row.Children.Add(txt);
+            AgendaList.Items.Add(row);
+        }
+    }
+
+    void AgendaList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e) => AgendaMarkSelected();
+    void AgendaMarkSelected_Click(object sender, RoutedEventArgs e) => AgendaMarkSelected();
+    void AgendaNext_Click(object sender, RoutedEventArgs e) => AgendaNext();
+
+    void AgendaMarkSelected()
+    {
+        if (_agendaItems.Count > 0 && AgendaList.SelectedIndex >= 0) AgendaMark(AgendaList.SelectedIndex);
+    }
+
+    void AgendaNext()
+    {
+        if (_agendaItems.Count == 0) return;
+        AgendaMark(_agendaCurrent is int c ? Math.Min(c + 1, _agendaItems.Count - 1) : 0);
+    }
+
+    void AgendaMark(int idx)
+    {
+        if (idx < 0 || idx >= _agendaItems.Count) return;
+        _agendaCurrent = idx;
+        var item = _agendaItems[idx];
+        var t = _chunker?.Seconds ?? 0;
+        if (_meeting != null && !_stopped) _meeting.MarkAgenda(t, item);
+        else _agendaPending = [new AgendaMark(0, item)];
+        RenderAgenda();
+        AgendaList.SelectedIndex = idx;
+        AgendaList.ScrollIntoView(AgendaList.Items[idx]);
+        // kopje in de eigen notities, zodat je notities per agendapunt staan
+        var notes = NotesBox.Text.Replace("\r\n", "\n").Replace('\r', '\n');
+        if (!notes.Contains(item))
+        {
+            var sep = notes.Trim() == "" ? "" : notes.EndsWith('\n') ? "\n" : "\n\n";
+            NotesBox.Text = notes + sep + "## " + item + "\n";
+            NotesBox.SelectionStart = NotesBox.Text.Length;
+        }
+        SetStatus($"Agendapunt: {item}");
+    }
+
+    // ------------------------------------------------------------------ opname
+    void NewMeetingObj(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title) && Series.Current != "") title = $"{Series.Current} {DateTime.Now:d MMMM yyyy}";
+        SaveActionsNow();
+        _meeting = new Meeting(title, ParticipantsText(), NormGlossary(), _docs.ToDictionary(kv => kv.Key, kv => kv.Value.Text),
+                               VoicesCheck.IsChecked == true, Series.Current, _actions);
+        _actionsSeen = -1;
+        _meeting.SetAttendance(PresentList(), AbsentList());
+        _meeting.OwnName = OwnNameBox.Text.Trim();
+        foreach (var m in _agendaPending) _meeting.MarkAgenda(m.Seconds, m.Item);
+        _agendaPending = new();
+        _meeting.SetNotes(NotesText());
+        _notesSaved = NotesText();
+        _chunker = new Chunker(_meeting.AddChunk);
+        _seenVersion = -1;
+        _shownDocs.Clear();
+        _stopped = false;
+    }
+
+    string NotesText() => NotesBox.Text.Replace("\r\n", "\n").Replace('\r', '\n');
+    string NormGlossary() => GlossaryBox.Text.Replace("\r\n", "\n").Replace('\r', '\n');
+
+    void SystemAudioCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_loading) Config.Set("system_audio", SystemAudioCheck.IsChecked == true);
+        OwnNameBox.Visibility = SystemAudioCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void OwnNameBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_loading) Config.Set("own_name", OwnNameBox.Text.Trim());
+        if (_meeting != null) _meeting.OwnName = OwnNameBox.Text.Trim();
+    }
+
+    void OnAudio(byte[] data)
+    {
+        var now = DateTime.Now;
+        _lastAudio = now;
+        _micWatch.Feed(Util.Rms(data), now);
+        data = Calibration.ApplyGain(data, _micGain);
+        char? tag = null;
+        if (_system is { } sys)                               // ook als gepauzeerd: dan loopt de achterstand niet op
+        {
+            data = sys.MixInto(data);
+            tag = sys.LastTag;
+            _sysWatch.Feed(sys.LastSysLevel, now);
+        }
+        if (_paused || _chunker is null) return;
+        _chunker.Push(data, tag);
+        (string, byte[])? done = null;
+        lock (_voiceLock)
+        {
+            if (_voiceCapture is { } vc)
+            {
+                vc.Pcm.AddRange(data);
+                if (vc.Pcm.Count >= vc.Need)
+                {
+                    done = (vc.Name, vc.Pcm.ToArray());
+                    _voiceCapture = null;
+                }
+            }
+        }
+        if (done is { } d) DispatcherQueue.TryEnqueue(() => FinishVoice(d.Item1, d.Item2));
+    }
+
+    async void Start_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_meeting is null) NewMeetingObj(TitleBox.Text);
+            _paused = false;
+            string? sysNote = null;
+            if (SystemAudioCheck.IsChecked == true)
+            {
+                var sys = new SystemAudio();
+                try
+                {
+                    if (sys.Start() > 0) _system = sys;
+                    else sysNote = "Geen afspeelapparaat gevonden: alleen de microfoon wordt opgenomen.";
+                }
+                catch (Exception ex)
+                {
+                    sys.Dispose();
+                    sysNote = "Computergeluid opvangen lukt niet (" + ex.Message + "): alleen de microfoon wordt opgenomen.";
+                }
+            }
+            _recorder = new Recorder(DeviceId(), OnAudio);
+            _recorder.Start();
+            if (sysNote != null) await Info("Notulist", sysNote);
+        }
+        catch (Exception ex)
+        {
+            _recorder = null;
+            StopSystemAudio();
+            await Info("Notulist", "Opname starten mislukt:\n" + ex.Message);
+            return;
+        }
+        _recording = true;
+        ApplyMicProfile();
+        ResetWatch();
+        _player.Stop();
+        UpdateButtons();
+        SetStatus(RecStatus);
+        Tabs.SelectedItem = TabLive;
+        PrepExpander.IsExpanded = false;          // tijdens de vergadering: ruimte voor agenda en notities
+        NotesBox.Focus(FocusState.Programmatic);
+    }
+
+    string RecStatus => _system != null ? "● Opname loopt (microfoon + computergeluid)" : "● Opname loopt";
+
+    void StopSystemAudio()
+    {
+        var s = _system;
+        _system = null;
+        s?.Dispose();
+    }
+
+    void Pause_Click(object sender, RoutedEventArgs e)
+    {
+        _paused = !_paused;
+        if (_paused) _chunker?.Flush();
+        else
+        {
+            ResetWatch();
+            _player.Stop();
+        }
+        SetStatus(_paused ? "⏸ Gepauzeerd: wat nu gezegd wordt, komt niet in de opname" : RecStatus);
+        UpdateButtons();
+    }
+
+    async void Stop_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await Ask("Opname stoppen?", "Opname stoppen en de transcriptie en " +
+                       (OutputKind == "verslag" ? "het verslag" : "de samenvatting") + " maken?", "Stoppen en verwerken", "Verder opnemen"))
+            return;
+        _paused = true;
+        _recorder?.Stop();
+        _recorder = null;
+        StopSystemAudio();
+        _chunker?.Flush();
+        _recording = false;
+        _stopped = true;
+        UpdateButtons();
+        SaveNotes();
+        _meeting!.Finalize(OutputKind);
+    }
+
+    async void TranscribeFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (_meeting != null && !_stopped)
+        {
+            await Info("Notulist", "Rond eerst de lopende vergadering af (Stoppen of Nieuwe vergadering).");
+            return;
+        }
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
+        foreach (var ext in new[] { ".wav", ".mp3", ".m4a", ".ogg", ".flac" }) picker.FileTypeFilter.Add(ext);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var f = await picker.PickSingleFileAsync();
+        if (f is null) return;
+        _meeting = null;
+        NewMeetingObj(TitleBox.Text.Trim() != "" ? TitleBox.Text : Path.GetFileNameWithoutExtension(f.Path));
+        _stopped = true;
+        UpdateButtons();
+        SetStatus("Audiobestand inlezen…");
+        var (m, ch, kind, path) = (_meeting!, _chunker!, OutputKind, f.Path);
+        try
+        {
+            await Task.Run(() =>
+            {
+                var pcm = Util.LoadAudioFile(path);
+                for (int i = 0; i < pcm.Length; i += Util.SR * 2)
+                    ch.Push(pcm[i..Math.Min(pcm.Length, i + Util.SR * 2)]);
+                ch.Flush();
+            });
+            m.Finalize(kind);
+        }
+        catch (Exception ex)
+        {
+            await Info("Notulist", "Kon het bestand niet verwerken:\n" + ex.Message);
+        }
+    }
+
+    // ------------------------------------------------------------------ na afloop
+    void MakeSummary_Click(object sender, RoutedEventArgs e) => MakeDoc("samenvatting");
+    void MakeReport_Click(object sender, RoutedEventArgs e) => MakeDoc("verslag");
+
+    void MakeDoc(string kind)
+    {
+        if (_meeting is null || _meeting.Busy) return;
+        SaveNotes();
+        _shownDocs.Remove(kind);
+        _meeting.MakeDocument(kind);
+    }
+
+    string? CurrentDoc()
+    {
+        if (_meeting is null) return null;
+        if (ReferenceEquals(Tabs.SelectedItem, TabSummary) && _meeting.Outputs.ContainsKey("samenvatting")) return "samenvatting";
+        if (ReferenceEquals(Tabs.SelectedItem, TabReport) && _meeting.Outputs.ContainsKey("verslag")) return "verslag";
+        return new[] { "verslag", "samenvatting" }.FirstOrDefault(_meeting.Outputs.ContainsKey);
+    }
+
+    void Word_Click(object sender, RoutedEventArgs e)
+    {
+        if (CurrentDoc() is string k) Process.Start(new ProcessStartInfo(_meeting!.Outputs[k]) { UseShellExecute = true });
+    }
+
+    void Copy_Click(object sender, RoutedEventArgs e)
+    {
+        if (CurrentDoc() is not string k) return;
+        var dp = new DataPackage();
+        dp.SetText(_meeting!.DocumentText(k));
+        Clipboard.SetContent(dp);
+        SetStatus($"✓ {char.ToUpper(k[0]) + k[1..]} gekopieerd");
+    }
+
+    void Folder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_meeting != null) Process.Start(new ProcessStartInfo(_meeting.Dir) { UseShellExecute = true });
+    }
+
+    void Retry_Click(object sender, RoutedEventArgs e)
+    {
+        if (_meeting is null) return;
+        foreach (var c in _meeting.Snapshot().Chunks.Where(c => c.Status == "fout")) _meeting.Retry(c.Seq);
+    }
+
+    async void New_Click(object sender, RoutedEventArgs e)
+    {
+        if (_meeting is { Busy: true } && !await Ask("Notulist", "De verwerking loopt nog. Toch een nieuwe vergadering beginnen?"))
+            return;
+        ResetForNewMeeting();
+    }
+
+    void ResetForNewMeeting()
+    {
+        SaveActionsNow();
+        _player.Stop();
+        _meeting = null;
+        _chunker = null;
+        _stopped = false;
+        _failed = 0;
+        _agendaCurrent = null;
+        _agendaPending = new();
+        RenderAgenda();
+        foreach (var cb in _present.Values) cb.IsChecked = false;
+        TitleBox.Text = "";
+        NotesBox.Text = "";
+        foreach (var v in new[] { TranscriptView, SummaryView, ReportView }) v.Blocks.Clear();
+        Render.Placeholder(LiveView, "De transcriptie verschijnt hier tijdens de vergadering, per 15 à 30 seconden.");
+        TimerText.Text = "00:00";
+        SetFinal(FinalHint);
+        PrepExpander.IsExpanded = true;
+        Tabs.SelectedItem = TabLive;
+        SetStatus("Klaar om te starten");
+        AttendanceChanged();
+        ApplySeriesDocs();                       // vorig verslag en open acties van deze reeks voor de volgende keer
+        ShowTranscriptEditor(false);
+        UpdateButtons();
+    }
+
+    // ------------------------------------------------------------------ notities
+    void NotesBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // Alt+T via de KeyboardAccelerator; dit vangt het geval waarin Alt als systeemtoets binnenkomt
+        if (e.Key == VirtualKey.T && InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
+        {
+            InsertTime();
+            e.Handled = true;
+        }
+    }
+
+    void InsertTime()
+    {
+        var s = _chunker?.Seconds ?? 0;
+        var ins = $"[{Util.FmtT(s)}] ";
+        var pos = Math.Min(NotesBox.SelectionStart, NotesBox.Text.Length);
+        NotesBox.Text = NotesBox.Text.Insert(pos, ins);
+        NotesBox.SelectionStart = pos + ins.Length;
+    }
+
+    void SaveNotes()
+    {
+        var txt = NotesText();
+        if (_meeting != null && txt != _notesSaved)
+        {
+            _meeting.SetNotes(txt);
+            _notesSaved = txt;
+        }
+    }
+
+    // ------------------------------------------------------------------ periodiek bijwerken
+    static void Show(UIElement el, bool on) => el.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+
+    void UpdateButtons()
+    {
+        var m = _meeting;
+        var busy = m is { Busy: true };
+        Show(StartBtn, !_recording && !_stopped);
+        Show(PauseBtn, _recording);
+        Show(StopBtn, _recording);
+        Show(RecButtons, _recording || !_stopped);          // leeg vak laat anders een gat voor de timer
+        Show(RecDot, _recording || !_stopped);
+        StartText.Text = m != null ? "Verder opnemen" : "Opname starten";
+        PauseText.Text = _paused ? "Hervatten" : "Pauze";
+        PauseIcon.Glyph = _paused ? "" : "";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(StartBtn, StartText.Text);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PauseBtn, PauseText.Text);
+        FileBtn.IsEnabled = OpenMeetingBtn.IsEnabled = !_recording;
+        MicBox.IsEnabled = RefreshMics.IsEnabled = SystemAudioCheck.IsEnabled = MicTestBtn.IsEnabled = !_recording;
+        SeriesBox.IsEnabled = CanSwitchSeries;
+        var canDoc = m != null && _stopped && !busy;
+        var hasOut = m != null && (m.Outputs.ContainsKey("samenvatting") || m.Outputs.ContainsKey("verslag"));
+        MakeSummaryBtn.Content = m != null && m.Outputs.ContainsKey("samenvatting") ? "Maak samenvatting opnieuw" : "Maak samenvatting";
+        MakeReportBtn.Content = m != null && m.Outputs.ContainsKey("verslag") ? "Maak verslag opnieuw" : "Maak verslag";
+        RetryBtn.Content = $"⚠  Mislukte stukken opnieuw ({_failed})";
+        Show(WordBtn, hasOut);
+        Show(CopyBtn, hasOut);
+        Show(MakeReportBtn, canDoc);
+        Show(MakeSummaryBtn, canDoc);
+        Show(FolderBtn, m != null);
+        Show(NewBtn, m != null && _stopped);
+        Show(RetryBtn, m != null && _failed > 0);
+        Show(TranscriptTools, canDoc && m!.Outputs.ContainsKey("transcriptie"));
+        Show(ExtractActionsBtn, canDoc && hasOut);
+        Show(SysLevelRow, _system != null);
+    }
+
+    void UpdateTick()
+    {
+        var ch = _chunker;
+        if (ch != null) TimerText.Text = Util.FmtT(ch.Seconds);
+        var live = _recording && !_paused;
+        _pulse = (_pulse + 1) % 4;
+        RecDot.Fill = live ? (_pulse < 2 ? Rec : RecFaint)
+                           : _recording ? Res("TextFillColorTertiaryBrush") : new SolidColorBrush(Colors.Transparent);
+        TimerText.Foreground = live ? Rec : Res("TextFillColorPrimaryBrush");
+        static double Meter(double lvl) => lvl > 0 ? Math.Clamp((Math.Log10(lvl + 1e-5) + 3) * 45, 0, 100) : 0;
+        LevelBar.Value = _recording ? Meter(_micWatch.Level) : 0;
+        SysLevelBar.Value = _recording && _system != null ? Meter(_sysWatch.Level) : 0;
+        if (live) CheckSignals();
+        if (_player.Playing) StopPlayText.Text = $"Stop afspelen ({Util.FmtT(_player.Position)})";
+        var m = _meeting;
+        if (m is null) return;
+        if (++_ticks % 7 == 0) SaveNotes();          // notities ongeveer elke 2 s bewaren
+        var snap = m.Snapshot();
+        if (snap.Version == _seenVersion) return;
+        _seenVersion = snap.Version;
+        var atBottom = LiveScroll.VerticalOffset >= LiveScroll.ScrollableHeight - 40;
+        if (snap.Chunks.Count > 0 || m.AgendaMarks.Count > 0) Render.Live(LiveView, snap.Chunks, m.AgendaMarks, PlayAt);
+        if (atBottom) LiveScroll.UpdateLayout();
+        if (atBottom) LiveScroll.ChangeView(null, LiveScroll.ScrollableHeight, null, true);
+        _failed = snap.Chunks.Count(c => c.Status == "fout");
+        if (snap.ActionsVersion != _actionsSeen)
+        {
+            _actionsSeen = snap.ActionsVersion;
+            _actions = m.GetActions();
+            RebuildActions();
+        }
+        var f = snap.Final;
+        if (f.Status == "bezig")
+        {
+            SetFinal(f.Progress, busy: true);
+            SetStatus("Verwerken…");
+        }
+        else if (f.Status == "fout")
+        {
+            SetFinal("⚠ Verwerking mislukt: " + f.Error);
+            SetStatus("⚠ Verwerking mislukt");
+        }
+        else if (f.Status == "klaar")
+        {
+            SetFinal($"✓ Klaar en bewaard in de map {Path.GetFileName(m.Dir)}");
+            SetStatus("✓ Klaar");
+        }
+        if (f.Status is "klaar" or "fout") ShowOutputs();
+        else if (snap.NetDown is DateTime nd && snap.Pending > 0)
+            SetFinal($"⚠ Geen verbinding met Gemini (sinds {nd:HH:mm}): {snap.Pending} stuk(ken) wachten en worden vanzelf opnieuw verstuurd. " +
+                     "De opname loopt gewoon door.");
+        else if (snap.Pending > 0 && _recording) SetFinal($"In verwerking: {snap.Pending} stuk(ken)");
+        UpdateButtons();
+    }
+
+    // ------------------------------------------------------------------ bewaking van de opname
+    void ResetWatch()
+    {
+        var now = DateTime.Now;
+        _micWatch.Reset(now);
+        _sysWatch.Reset(now);
+        _lastAudio = now;
+        _warned = false;
+    }
+
+    /// <summary>
+    /// Een stille fout kost de hele vergadering: waarschuw als de microfoon of het computergeluid te lang zwijgt,
+    /// en start de opname opnieuw als er helemaal geen audio meer binnenkomt (slaapstand, apparaat losgekoppeld).
+    /// </summary>
+    void CheckSignals()
+    {
+        var now = DateTime.Now;
+        var lim = Math.Max(10, Config.Int("silence_warn_seconds"));
+        var online = _system != null;
+        string? warn = null;
+        var gap = (now - _lastAudio).TotalSeconds;
+        if (gap > 3)
+        {
+            if ((now - _lastRestart).TotalSeconds > 5) RestartCapture(gap);
+            warn = _recorder is null
+                ? "⚠ De microfoon is niet beschikbaar; Notulist probeert ze opnieuw te openen. Kies eventueel een andere microfoon."
+                : "⚠ De microfoon gaf geen geluid meer (slaapstand of losgekoppeld); de opname is opnieuw gestart";
+        }
+        else if (_micWatch.DeadFor(now) > 3 && _micWatch.Level == 0)
+            warn = "⚠ Deze microfoon geeft geen geluid; kies een andere of controleer of ze gedempt is";
+        else if (_micWatch.DeadFor(now) > lim)
+            warn = $"⚠ Al {_micWatch.DeadFor(now):0} s geen signaal van de microfoon: gedempt of losgekoppeld?";
+        else if (!online && _micWatch.SilentFor(now) > lim)
+            warn = $"⚠ Al {_micWatch.SilentFor(now):0} s geen spraak via de microfoon: is dit de juiste microfoon, staat ze niet gedempt?";
+        else if (online && _sysWatch.SilentFor(now) > lim && _micWatch.SilentFor(now) > 10)
+            warn = $"⚠ Al {_sysWatch.SilentFor(now):0} s geen computergeluid: hoor je de anderen nog? Dan komt hun geluid niet in de opname.";
+        if (warn != null)
+        {
+            SetStatus(warn);
+            LevelBar.Foreground = WarnFg;
+            if (!_warned)
+            {
+                _warned = true;
+                Log.Write("waarschuwing: " + warn);
+                FlashTaskbar();
+            }
+        }
+        else if (_warned)
+        {
+            _warned = false;
+            LevelBar.ClearValue(Control.ForegroundProperty);
+            SetStatus(RecStatus);
+            Log.Write("opname: signaal weer in orde");
+        }
+    }
+
+    void RestartCapture(double gap)
+    {
+        _lastRestart = DateTime.Now;
+        Log.Write($"opname: {gap:0} s geen audio, opname opnieuw starten");
+        try { _recorder?.Stop(); } catch { }
+        _recorder = null;
+        var hadSystem = _system != null || SystemAudioCheck.IsChecked == true;
+        StopSystemAudio();
+        try
+        {
+            if (hadSystem)
+            {
+                var sys = new SystemAudio();
+                if (sys.Start() > 0) _system = sys;
+                else sys.Dispose();
+            }
+            var rec = new Recorder(DeviceId(), OnAudio);
+            rec.Start();
+            _recorder = rec;
+            ApplyMicProfile();
+            _lastAudio = DateTime.Now;
+            _micWatch.Reset(DateTime.Now);
+            _sysWatch.Reset(DateTime.Now);
+        }
+        catch (Exception e) { Log.Write("opname opnieuw starten mislukt: " + e.Message); }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct FlashInfo { public uint Size; public IntPtr Hwnd; public uint Flags, Count, Timeout; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool FlashWindowEx(ref FlashInfo fi);
+
+    /// <summary>Taakbalkknop laten knipperen tot je naar Notulist kijkt (geen geluid: dat zou in de opname komen).</summary>
+    void FlashTaskbar()
+    {
+        try
+        {
+            var fi = new FlashInfo
+            {
+                Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<FlashInfo>(),
+                Hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this), Flags = 3 | 12, Count = 0, Timeout = 0,   // ALL | TIMERNOFG
+            };
+            FlashWindowEx(ref fi);
+        }
+        catch { }
+    }
+
+    // ------------------------------------------------------------------ naluisteren
+    async void PlayAt(double t)
+    {
+        if (_meeting is not { } m) return;
+        if (_recording && !_paused)
+        {
+            SetStatus("⚠ Naluisteren kan tijdens de pauze of na de opname (anders komt het geluid mee in de opname)");
+            return;
+        }
+        var from = Math.Max(0, t - 2);
+        try
+        {
+            var pcm = await Task.Run(() => m.AudioAt(from, 90));
+            if (pcm.Length == 0)
+            {
+                SetStatus("⚠ Geen audio op dat tijdstip");
+                return;
+            }
+            _player.Play(pcm, from);
+            SetStatus($"▶ Afspelen vanaf {Util.FmtT(from)}");
+        }
+        catch (Exception e)
+        {
+            Log.Write("afspelen: " + e);
+            SetStatus("⚠ Afspelen lukt niet: " + e.Message);
+        }
+        UpdatePlayerUi();
+    }
+
+    void UpdatePlayerUi()
+    {
+        Show(StopPlayBtn, _player.Playing);
+        if (_player.Playing) StopPlayText.Text = $"Stop afspelen ({Util.FmtT(_player.Position)})";
+    }
+
+    void StopPlay_Click(object sender, RoutedEventArgs e) => _player.Stop();
+
+    // ------------------------------------------------------------------ uitvoer tonen, transcriptie verbeteren
+    void ShowOutputs()
+    {
+        var m = _meeting!;
+        if (File.Exists(m.TranscriptPath) && _shownDocs.Add("transcriptie"))
+            RenderTranscript();
+        foreach (var k in new[] { "samenvatting", "verslag" })
+        {
+            if (!m.Outputs.ContainsKey(k) || !_shownDocs.Add(k)) continue;
+            Render.Markdown(k == "samenvatting" ? SummaryView : ReportView, m.DocumentText(k));
+            Tabs.SelectedItem = k == "samenvatting" ? TabSummary : TabReport;
+        }
+    }
+
+    void RenderTranscript()
+    {
+        if (_meeting is not { } m) return;
+        var md = m.TranscriptMarkdown();
+        var times = Timing.Estimate(md, m.Snapshot().Chunks);
+        Render.Transcript(TranscriptView, md, times, PlayAt);
+    }
+
+    void ShowTranscriptEditor(bool on)
+    {
+        EditTranscriptBtn.IsChecked = on;
+        EditTranscriptText.Text = on ? "Bewaren" : "Bewerken";
+        Show(TranscriptEdit, on);
+        Show(TranscriptScroll, !on);
+        SpeakersBtn.IsEnabled = RedoTranscriptBtn.IsEnabled = !on;
+    }
+
+    async void EditTranscript_Click(object sender, RoutedEventArgs e)
+    {
+        if (_meeting is not { } m) return;
+        if (EditTranscriptBtn.IsChecked == true)
+        {
+            TranscriptEdit.Text = m.TranscriptMarkdown();
+            ShowTranscriptEditor(true);
+            TranscriptEdit.Focus(FocusState.Programmatic);
+            return;
+        }
+        try
+        {
+            m.SaveTranscript(TranscriptEdit.Text);
+        }
+        catch (Exception ex)
+        {
+            await Info("Notulist", "Bewaren mislukt:\n" + ex.Message);
+            EditTranscriptBtn.IsChecked = true;
+            return;
+        }
+        ShowTranscriptEditor(false);
+        RenderTranscript();
+        SetStatus("✓ Transcriptie bewaard; klik Maak verslag opnieuw om het verslag bij te werken");
+    }
+
+    async void Speakers_Click(object sender, RoutedEventArgs e)
+    {
+        if (_meeting is not { } m) return;
+        var md = m.TranscriptMarkdown();
+        var speakers = Meeting.Speakers(md);
+        if (speakers.Count == 0)
+        {
+            await Info("Notulist", "Geen sprekernamen gevonden in de transcriptie.");
+            return;
+        }
+        var names = PresentList().Concat(Util.Names(m.Participants)).Append(m.OwnName).Append("Onbekend")
+            .Where(n => n.Trim() != "").Distinct().ToList();
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap, Foreground = Res("TextFillColorSecondaryBrush"),
+            Text = "Kies of typ voor elke naam in de transcriptie wie het werkelijk is. Alle spreekbeurten met die naam worden aangepast.",
+        });
+        var boxes = new List<(string From, ComboBox Box)>();
+        foreach (var (name, n) in speakers)
+        {
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
+            row.Children.Add(new TextBlock { Text = $"{name}  ({n}×)", VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+            var cb = new ComboBox { IsEditable = true, ItemsSource = names, Text = name, Width = 200 };
+            Grid.SetColumn(cb, 1);
+            row.Children.Add(cb);
+            panel.Children.Add(row);
+            boxes.Add((name, cb));
+        }
+        var d = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "Sprekers hernoemen",
+            Content = new ScrollViewer { Content = panel, MaxHeight = 480 },
+            PrimaryButtonText = "Toepassen", CloseButtonText = "Annuleren", DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await d.ShowAsync() != ContentDialogResult.Primary) return;
+        var changes = boxes.Select(b => (b.From, To: (b.Box.Text ?? "").Trim())).Where(x => x.To != "" && x.To != x.From).ToList();
+        if (changes.Count == 0) return;
+        // eerst naar tijdelijke namen, zodat ook omwisselen (A <-> B) klopt
+        for (int i = 0; i < changes.Count; i++) md = Meeting.RenameSpeaker(md, changes[i].From, $"\u0001{i}");
+        for (int i = 0; i < changes.Count; i++) md = Meeting.RenameSpeaker(md, $"\u0001{i}", changes[i].To);
+        m.SaveTranscript(md);
+        RenderTranscript();
+        SetStatus($"✓ {changes.Count} spreker(s) aangepast; klik Maak verslag opnieuw om het verslag bij te werken");
+    }
+
+    async void RedoTranscript_Click(object sender, RoutedEventArgs e)
+    {
+        if (_meeting is not { } m || m.Busy) return;
+        if (!await Ask("Opnieuw transcriberen?", "De transcriptie opnieuw laten maken met de huidige aanwezigen en woordenlijst? " +
+                       "De huidige versie blijft bewaard als transcriptie.vorige.md. Daarna kun je het verslag opnieuw maken.",
+                       "Opnieuw transcriberen", "Annuleren"))
+            return;
+        m.SetAttendance(PresentList(), AbsentList());
+        m.Glossary = NormGlossary();
+        _shownDocs.Remove("transcriptie");
+        TranscriptView.Blocks.Clear();
+        m.RedoTranscript();
+        UpdateButtons();
+    }
+
+    // ------------------------------------------------------------------ acties en beslissingen
+    static readonly string[] StatusOptions = ["open", "lopend", "afgerond"];
+
+    void RebuildActions()
+    {
+        ActionsPanel.Children.Clear();
+        var open = _actions.Count(a => a.IsOpen);
+        ActionsHint.Text = _meeting is null
+            ? (_actions.Count > 0
+                ? $"{open} open actie(s) van de vorige vergadering{(Series.Current != "" ? " van " + Series.Current : "")}. Ze gaan mee naar het verslag, dat de stand van zaken geeft."
+                : Series.Current != "" ? "Geen open acties van de vorige vergadering van deze reeks."
+                                       : "Na het verslag staan hier de acties en beslissingen. Met een vergaderreeks gaan open acties vanzelf mee naar de volgende vergadering.")
+            : $"{_actions.Count(a => a.Soort == "actie")} acties ({open} open), {_actions.Count(a => a.Soort == "beslissing")} beslissingen. " +
+              "Bewaard in acties.json en acties.md; open acties gaan mee naar de volgende vergadering van de reeks.";
+        if (_actions.Count == 0) return;
+        var head = ActionRow(null);
+        ActionsPanel.Children.Add(head);
+        foreach (var a in _actions.OrderBy(a => a.Soort == "beslissing").ThenBy(a => a.Status == "afgerond"))
+            ActionsPanel.Children.Add(ActionRow(a));
+    }
+
+    Grid ActionRow(ActionItem? a)
+    {
+        var g = new Grid { ColumnSpacing = 6 };
+        foreach (var w in new[] { 26.0, -1, 130, 120, 110, 34 })
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = w < 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(w) });
+        void Put(FrameworkElement el, int col) { Grid.SetColumn(el, col); g.Children.Add(el); }
+        if (a is null)
+        {
+            var hdr = new[] { "", "Wat", "Wie", "Tegen wanneer", "Status" };
+            for (int i = 0; i < hdr.Length; i++)
+                Put(new TextBlock { Text = hdr[i], FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Res("TextFillColorSecondaryBrush") }, i);
+            return g;
+        }
+        Put(new FontIcon
+        {
+            Glyph = a.Soort == "beslissing" ? "\uE73E" : a.Status == "afgerond" ? "\uE930" : "\uE8FB", FontSize = 14,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 8, 0, 0),
+            Foreground = a.Soort == "beslissing" ? Render.AgendaBrush : a.Status == "afgerond" ? OkFg : Render.NameBrush,
+        }, 0);
+        ToolTipService.SetToolTip(g.Children[^1], a.Soort == "beslissing" ? "Beslissing" : "Actie");
+        var wat = new StackPanel { Spacing = 2 };
+        var watBox = new TextBox { Text = a.Wat, TextWrapping = TextWrapping.Wrap, AcceptsReturn = false, PlaceholderText = a.Soort == "beslissing" ? "Wat werd beslist" : "Wat moet er gebeuren" };
+        watBox.TextChanged += (_, _) => { a.Wat = watBox.Text; ActionEdited(a); };
+        wat.Children.Add(watBox);
+        var info = new List<string>();
+        if (a.Overgenomen) info.Add($"van vorige keer: {a.Bron}{(a.Sinds != "" ? " (" + a.Sinds + ")" : "")}");
+        if (a.Opmerking != "") info.Add(a.Opmerking);
+        if (info.Count > 0)
+            wat.Children.Add(new TextBlock { Text = string.Join(" · ", info), FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Res("TextFillColorSecondaryBrush") });
+        Put(wat, 1);
+        if (a.Soort == "actie")
+        {
+            var wie = new TextBox { Text = a.Wie, PlaceholderText = "Wie", VerticalAlignment = VerticalAlignment.Top };
+            wie.TextChanged += (_, _) => { a.Wie = wie.Text; ActionEdited(a); };
+            Put(wie, 2);
+            var tegen = new TextBox { Text = a.Tegen, PlaceholderText = "Tegen wanneer", VerticalAlignment = VerticalAlignment.Top };
+            tegen.TextChanged += (_, _) => { a.Tegen = tegen.Text; ActionEdited(a); };
+            Put(tegen, 3);
+            var st = new ComboBox { ItemsSource = StatusOptions, SelectedItem = a.Status, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
+            st.SelectionChanged += (_, _) =>
+            {
+                if (st.SelectedItem is string v && v != a.Status)
+                {
+                    a.Status = v;
+                    ActionEdited(a);
+                    SaveActionsNow();
+                    RebuildActions();
+                }
+            };
+            Put(st, 4);
+        }
+        var del = new Button { Padding = new Thickness(6), VerticalAlignment = VerticalAlignment.Top, Content = new FontIcon { Glyph = "\uE74D", FontSize = 12 } };
+        ToolTipService.SetToolTip(del, "Weghalen");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(del, "Weghalen");
+        del.Click += (_, _) =>
+        {
+            _actions.Remove(a);
+            _actionsDirty = true;
+            SaveActionsNow();
+            RebuildActions();
+        };
+        Put(del, 5);
+        foreach (var tb in g.Children.OfType<TextBox>()) tb.LostFocus += (_, _) => SaveActionsNow();
+        foreach (var sp in g.Children.OfType<StackPanel>())
+            foreach (var tb in sp.Children.OfType<TextBox>()) tb.LostFocus += (_, _) => SaveActionsNow();
+        return g;
+    }
+
+    void ActionEdited(ActionItem a)
+    {
+        a.Bewerkt = true;
+        _actionsDirty = true;
+    }
+
+    /// <summary>Aanpassingen aan de acties bewaren (in de vergadering; vóór de vergadering blijven ze in het geheugen).</summary>
+    void SaveActionsNow()
+    {
+        if (!_actionsDirty || _meeting is null) return;
+        _actionsDirty = false;
+        try
+        {
+            _meeting.SetActions(_actions);
+            _actionsSeen = _meeting.Snapshot().ActionsVersion;
+        }
+        catch (Exception e) { Log.Write("acties bewaren: " + e.Message); }
+        UpdatePrepSummary();
+    }
+
+    void AddAction_Click(object sender, RoutedEventArgs e)
+    {
+        var kind = (string)((Button)sender).Tag;
+        var a = new ActionItem
+        {
+            Soort = kind, Bewerkt = true,
+            Sinds = (_meeting?.Created ?? DateTime.Now).ToString("dd-MM-yyyy"), Bron = _meeting?.Title ?? TitleBox.Text,
+        };
+        _actions.Add(a);
+        _actionsDirty = true;
+        SaveActionsNow();
+        RebuildActions();
+        Tabs.SelectedItem = TabActions;
+        var row = ActionsPanel.Children.OfType<Grid>().LastOrDefault(r => r.Children.OfType<StackPanel>().Any());
+        if (row?.Children.OfType<StackPanel>().First().Children.OfType<TextBox>().FirstOrDefault() is TextBox tb)
+            tb.Focus(FocusState.Programmatic);
+    }
+
+    async void ExtractActions_Click(object sender, RoutedEventArgs e)
+    {
+        if (_meeting is not { } m || m.Busy) return;
+        SaveActionsNow();
+        SetStatus("Acties en beslissingen ophalen…");
+        await m.ExtractActions();
+        _actions = m.GetActions();
+        _actionsSeen = m.Snapshot().ActionsVersion;
+        RebuildActions();
+        SetStatus($"✓ {_actions.Count} acties en beslissingen");
+    }
+    async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_closing) return;
+        if (_recording)
+        {
+            args.Cancel = true;
+            if (!await Ask("Notulist", "De opname loopt nog. Toch afsluiten?", "Afsluiten", "Annuleren")) return;
+        }
+        _closing = true;
+        _recorder?.Stop();
+        StopSystemAudio();
+        SaveNotes();
+        SaveActionsNow();
+        _player.Dispose();
+        _help?.Close();
+        _timer.Stop();
+        if (args.Cancel) Close();
+    }
+}

@@ -1,0 +1,49 @@
+Notulist (Windows-app): installatie
+===================================
+
+1. Pak deze zip uit (rechtsklik > Alles uitpakken).
+2. Dubbelklik install.cmd.
+   - Notulist komt in %LOCALAPPDATA%\Programs\Notulist WinUI, met een snelkoppeling op het
+     bureaublad en in het Startmenu. Python of .NET zijn niet nodig; er zijn geen beheerdersrechten nodig.
+   - Je wordt gevraagd naar je Gemini API-sleutel (https://aistudio.google.com/apikey). Zet facturering
+     aan op dat Google-project: in het gratis abonnement gebruikt Google je audio om zijn producten te verbeteren.
+   - Optioneel: een Anthropic API-sleutel (https://console.anthropic.com) als Claude de samenvatting
+     of het verslag mag schrijven. Een Claude Pro/Max-abonnement dekt API-gebruik niet.
+3. Start Notulist via de snelkoppeling.
+
+Online vergadering (Teams, Zoom, Meet)? Vink "Ook computergeluid (online vergadering)" aan naast de
+microfoon. Dan komen ook de anderen in de opname, ook als je ze via een headset hoort. Gebruik een headset:
+met luidsprekers vangt de microfoon de anderen nog eens op. Laat de deelnemers weten dat je opneemt.
+Vul daarnaast "Jouw naam" in: dan weet Notulist dat wat via je microfoon komt altijd jij bent, en wat via de
+computer komt een van de anderen. Dat verbetert de sprekernamen sterk.
+
+Handleiding: klik ? rechtsboven (of druk F1) in Notulist.
+
+Instellingen: klik het tandwiel rechtsboven (of druk Ctrl+,). Daar vul je ook later je API-sleutels in of vervang
+je ze (met Testen), en kies je de voorkeursmicrofoon, de taal van de vergadering en van het verslag, de modellen en
+de map voor je vergaderingen.
+
+Microfoon testen: klik Testen naast de microfoon, vóór de eerste vergadering en telkens als je een andere
+ruimte, microfoon of headset gebruikt. Notulist stemt de opname af op het resultaat.
+
+Nieuw in 2.5
+- Vergaderreeks (bovenaan): per terugkerende vergadering eigen deelnemers, woordenlijst en sjabloon. Het
+  verslag en de open acties van de vorige keer worden vanzelf klaargezet.
+- Tabblad Acties: acties (wie, wat, tegen wanneer, status) en beslissingen uit het verslag, aanpasbaar.
+- Bewaking: niveaumeters voor microfoon en computergeluid, en een waarschuwing (en knipperende taakbalk)
+  als een kanaal 30 s stil blijft. Na slaapstand of een losgekoppelde microfoon start de opname opnieuw.
+- Herstel: viel Notulist of de computer uit tijdens de opname, dan stelt Notulist bij de volgende start
+  voor om verder te gaan. Zonder internet blijven de stukken wachten en gaan ze later vanzelf weg.
+- Vergadering openen (bij Voorbereiding): transcriptie bewerken, sprekers hernoemen, verslag opnieuw maken.
+- Klik op ▶ in de transcriptie om die passage na te luisteren.
+
+Bijwerken: pak een nieuwere versie uit en dubbelklik opnieuw install.cmd. Je instellingen blijven behouden.
+Verwijderen: dubbelklik uninstall.cmd (ook in de installatiemap). Je vergaderingen in Documenten\Notulist
+blijven staan.
+
+Waar staat wat
+- Vergaderingen:  Documenten\Notulist\<datum tijd titel>\  (verslag/samenvatting als Word, transcriptie,
+  notities, opname, info.json)
+- Instellingen:   %LOCALAPPDATA%\Notulist\config.json  (modellen, opslagmap, claude_model, claude_effort, ...)
+- Logboek:        %LOCALAPPDATA%\Notulist\notulist.log
+- Sleutels:       Windows-omgevingsvariabelen GEMINI_API_KEY en ANTHROPIC_API_KEY (voor deze gebruiker)

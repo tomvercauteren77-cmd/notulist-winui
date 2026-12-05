@@ -1,0 +1,202 @@
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+
+namespace Notulist;
+
+/// <summary>
+/// Vangt op wat de computer afspeelt (de andere deelnemers in Teams, Zoom, Meet ...) via WASAPI-loopback,
+/// op álle actieve afspeelapparaten tegelijk: een vergaderapp speelt vaak af op een ander apparaat dan het
+/// Windows-standaardapparaat (bv. het Bluetooth-"Hands-Free"-apparaat van een headset). Het geluid wordt
+/// omgezet naar 16 kHz mono en met <see cref="MixInto"/> bij de microfoon gemengd; de microfoon is de klok.
+/// </summary>
+public sealed class SystemAudio : IDisposable
+{
+    const int Cap = Util.SR * 6 / 10;      // meer dan 0,6 s achterstand: oudste weggooien (klokverschil)
+    const int Keep = Util.SR * 3 / 10;
+
+    sealed class Source
+    {
+        public required WasapiLoopbackCapture Capture;
+        public required string Id;
+        public required string Name;
+        public required WaveFormat Format;
+        public readonly List<float> Input = new();   // mono, nog op de bronfrequentie
+        public double Pos;
+        public readonly Queue<float> Ring = new();   // 16 kHz mono, klaar om te mengen
+        public double Level;
+    }
+
+    readonly List<Source> _sources = new();
+    readonly object _lock = new();
+
+    public IReadOnlyList<string> Devices { get { lock (_lock) return _sources.Select(s => s.Name).ToList(); } }
+
+    /// <summary>Hoogste niveau (RMS) van het computergeluid in het laatste pakket.</summary>
+    public double Level { get { lock (_lock) return _sources.Count == 0 ? 0 : _sources.Max(s => s.Level); } }
+
+    Timer? _rescan;
+    volatile bool _stopped;
+
+    /// <summary>Start de opvang op elk actief afspeelapparaat; geeft het aantal gelukte apparaten terug.
+    /// Daarna wordt elke 3 s gekeken naar nieuwe apparaten (bv. een headset die pas bij het gesprek
+    /// overschakelt naar "Hands-Free", of opnieuw verbonden wordt).</summary>
+    public int Start()
+    {
+        AddNew();
+        _rescan = new Timer(_ => { try { AddNew(); } catch (Exception ex) { Log.Write("computergeluid zoeken: " + ex.Message); } },
+                            null, 3000, 3000);
+        lock (_lock) return _sources.Count;
+    }
+
+    void AddNew()
+    {
+        if (_stopped) return;
+        using var en = new MMDeviceEnumerator();
+        foreach (var dev in en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+        {
+            string id = dev.ID, name = dev.FriendlyName;
+            lock (_lock) if (_stopped || _sources.Any(s => s.Id == id)) continue;
+            try
+            {
+                var cap = new WasapiLoopbackCapture(dev);
+                var src = new Source { Capture = cap, Id = id, Name = name, Format = cap.WaveFormat };
+                cap.DataAvailable += (_, e) => OnData(src, e.Buffer, e.BytesRecorded);
+                cap.RecordingStopped += (_, e) =>
+                {
+                    // apparaat weg (bv. headset uit): loslaten, zodat het bij een nieuwe verbinding terugkomt
+                    if (e.Exception == null || _stopped) return;
+                    Log.Write($"computergeluid {src.Name} gestopt: {e.Exception.Message}");
+                    lock (_lock) _sources.Remove(src);
+                    ThreadPool.QueueUserWorkItem(_ => { try { cap.Dispose(); } catch { } });
+                };
+                cap.StartRecording();
+                lock (_lock)
+                {
+                    if (_stopped) { cap.Dispose(); return; }
+                    _sources.Add(src);
+                }
+                Log.Write($"computergeluid: {name} ({src.Format.SampleRate} Hz, {src.Format.Channels} kan., " +
+                          $"{src.Format.BitsPerSample} bit, {src.Format.Encoding})");
+            }
+            catch (Exception ex)
+            {
+                Log.Write($"computergeluid: {name} overgeslagen: {ex.Message}");
+            }
+        }
+    }
+
+    void OnData(Source s, byte[] buf, int n)
+    {
+        var f = s.Format;
+        int ch = Math.Max(1, (int)f.Channels);
+        int bps = f.BitsPerSample / 8;
+        bool isFloat = f.Encoding == WaveFormatEncoding.IeeeFloat ||
+                       (f.Encoding == WaveFormatEncoding.Extensible && f.BitsPerSample == 32);
+        int frames = n / (bps * ch);
+        double sq = 0;
+        lock (_lock)
+        {
+            for (int i = 0; i < frames; i++)
+            {
+                float sum = 0;
+                for (int c = 0; c < ch; c++)
+                {
+                    int o = (i * ch + c) * bps;
+                    sum += isFloat ? BitConverter.ToSingle(buf, o)
+                         : bps == 2 ? BitConverter.ToInt16(buf, o) / 32768f
+                         : bps == 3 ? ((buf[o] << 8 | buf[o + 1] << 16 | buf[o + 2] << 24) >> 8) / 8388608f
+                         : bps == 4 ? BitConverter.ToInt32(buf, o) / 2147483648f : 0;
+                }
+                var m = sum / ch;
+                s.Input.Add(m);
+                sq += m * m;
+            }
+            s.Level = frames > 0 ? Math.Sqrt(sq / frames) : 0;
+            // naar 16 kHz: gemiddelde over elk venster van (bron/16000) monsters (meteen ook een laagdoorlaatfilter)
+            double ratio = f.SampleRate / (double)Util.SR;
+            while (s.Pos + ratio <= s.Input.Count)
+            {
+                int a = (int)s.Pos, b = Math.Max(a + 1, (int)(s.Pos + ratio));
+                float acc = 0;
+                for (int k = a; k < b; k++) acc += s.Input[k];
+                s.Ring.Enqueue(acc / (b - a));
+                s.Pos += ratio;
+            }
+            int used = Math.Min((int)s.Pos, s.Input.Count);
+            s.Input.RemoveRange(0, used);
+            s.Pos -= used;
+            if (s.Ring.Count > Cap)
+                while (s.Ring.Count > Keep) s.Ring.Dequeue();
+        }
+    }
+
+    double _micFloor = 0.01, _sysFloor = 0.01;
+
+    /// <summary>Ondergrens voor spraak op de microfoon (na versterking); de microfoontest past ze aan.</summary>
+    public double MicMin { get; set; } = 0.004;
+
+    /// <summary>Is de microfoon zachter dan deze fractie van het computergeluid, dan is het lek (headset).</summary>
+    public double LeakRatio { get; set; } = 0.25;
+
+    /// <summary>Kanaal van het laatst gemengde stuk: 'm' = eigen microfoon, 's' = computer (online deelnemers),
+    /// 'b' = beide tegelijk, '-' = stil. Zo weet de transcriptie wie er via welk kanaal spreekt.</summary>
+    public char LastTag { get; private set; } = '-';
+
+    /// <summary>Niveau (RMS) van het computergeluid in het laatst gemengde stuk.</summary>
+    public double LastSysLevel { get; private set; }
+
+    /// <summary>Mengt het opgevangen computergeluid bij een stuk microfoon-PCM (16 kHz, mono, 16-bit).</summary>
+    public byte[] MixInto(byte[] mic)
+    {
+        int n = mic.Length / 2;
+        var outb = new byte[n * 2];
+        double sqM = 0, sqS = 0;
+        lock (_lock)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                float m = BitConverter.ToInt16(mic, i * 2) / 32768f, s = 0;
+                foreach (var src in _sources)
+                    if (src.Ring.Count > 0) s += src.Ring.Dequeue();
+                sqM += m * m;
+                sqS += s * s;
+                var x = (int)Math.Round(Math.Clamp(m + s, -1f, 1f) * 32767);
+                outb[i * 2] = (byte)x;
+                outb[i * 2 + 1] = (byte)(x >> 8);
+            }
+        }
+        if (n > 0)
+        {
+            LastSysLevel = Math.Sqrt(sqS / n);
+            LastTag = Classify(Math.Sqrt(sqM / n), LastSysLevel);
+        }
+        return outb;
+    }
+
+    /// <summary>Welk kanaal geeft spraak? Met een aanpassende ruisvloer per kanaal; is de microfoon veel zachter dan
+    /// het computergeluid, dan is dat lek van de headset naar de microfoon en telt het als 's'.</summary>
+    public char Classify(double mic, double sys)
+    {
+        _micFloor = mic < _micFloor ? mic : _micFloor * 1.003 + 1e-6;
+        _sysFloor = sys < _sysFloor ? sys : _sysFloor * 1.003 + 1e-6;
+        bool m = mic > Math.Max(MicMin, _micFloor * 3), s = sys > Math.Max(0.002, _sysFloor * 3);
+        if (m && s && mic < sys * LeakRatio) m = false;
+        return m && s ? 'b' : m ? 'm' : s ? 's' : '-';
+    }
+
+    public void Stop()
+    {
+        _stopped = true;
+        _rescan?.Dispose();
+        _rescan = null;
+        List<Source> all;
+        lock (_lock) { all = _sources.ToList(); _sources.Clear(); }
+        foreach (var s in all)
+        {
+            try { s.Capture.StopRecording(); } catch { }
+            try { s.Capture.Dispose(); } catch { }
+        }
+    }
+
+    public void Dispose() => Stop();
+}

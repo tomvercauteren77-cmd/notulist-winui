@@ -1,0 +1,333 @@
+using System.Text.RegularExpressions;
+
+namespace Notulist;
+
+public static partial class Util
+{
+    public const int SR = 16000;
+
+    public static List<string> Names(string? text) =>
+        Regex.Split(text ?? "", @"[,\r\n;]+").Select(x => x.Trim()).Where(x => x != "").ToList();   // WinUI-tekstvak: \r
+
+    /// <summary>Klanksleutel voor één woord: hoofdletters, leestekens en Nederlandse spellingvarianten tellen niet
+    /// (KLIQ'T, Kliqt, KLIkt -> klikt; Fotografie/Photographie; tijd/teid).</summary>
+    public static string SoundKey(string w)
+    {
+        var s = Regex.Replace(w.ToLowerInvariant(), @"['’`\-.]", "");
+        s = s.Replace("ck", "k").Replace("qu", "kw").Replace("q", "k").Replace("ph", "f").Replace("ij", "ei")
+             .Replace("y", "i").Replace("c", "k").Replace("dt", "t");
+        s = Regex.Replace(s, @"d$", "t");
+        s = Regex.Replace(s, @"(.)\1+", "$1");
+        return s;
+    }
+
+    /// <summary>
+    /// Zet woorden uit de woordenlijst in de juiste schrijfwijze, ook als het model ze anders schreef: zelfde
+    /// klanksleutel (zie <see cref="SoundKey"/>) of, voor termen van meerdere woorden, dezelfde woorden in een andere
+    /// hoofdletter/leesteken-vorm. Is de term een afkorting of merknaam (hoofdletters na de eerste letter), dan blijft
+    /// een woord helemaal in kleine letters staan ("het klikt goed" blijft, "KLIQ'T" wordt "KLIKT").
+    /// </summary>
+    public static string ApplyGlossary(string text, string? glossary)
+    {
+        foreach (var term in Names(glossary).OrderByDescending(t => t.Length))
+        {
+            if (term.Contains(' '))
+            {
+                var words = term.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Regex.Escape);
+                text = Regex.Replace(text, @"(?<![\p{L}\p{N}])" + string.Join(@"[\s\-]+", words) + @"(?![\p{L}\p{N}])", term,
+                                     RegexOptions.IgnoreCase);
+                continue;
+            }
+            if (term.Length < 3) continue;
+            var key = SoundKey(term);
+            bool termHasUpper = term.Skip(1).Any(char.IsUpper);      // afkorting/merknaam (KLIKT, LPG), niet "Vredeslicht"
+            text = Regex.Replace(text, @"(?<![\p{L}\p{N}])[\p{L}\p{N}][\p{L}\p{N}'’\-]*[\p{L}\p{N}]|(?<![\p{L}\p{N}])[\p{L}\p{N}](?![\p{L}\p{N}])", m =>
+            {
+                var w = m.Value;
+                if (w == term || SoundKey(w) != key) return w;
+                if (termHasUpper && w.All(c => !char.IsLetter(c) || char.IsLower(c))) return w;
+                return term;
+            });
+        }
+        return text;
+    }
+
+    public static string FmtT(double sec)
+    {
+        var s = (int)sec;
+        return s >= 3600 ? $"{s / 3600}:{s % 3600 / 60:00}:{s % 60:00}" : $"{s / 60:00}:{s % 60:00}";
+    }
+
+    /// <summary>"mm:ss" of "h:mm:ss" naar seconden; null als het geen tijd is.</summary>
+    public static double? ParseT(string s)
+    {
+        var m = Regex.Match(s.Trim(), @"^(?:(\d+):)?(\d{1,3}):(\d{2})$");
+        if (!m.Success) return null;
+        return (m.Groups[1].Success ? int.Parse(m.Groups[1].Value) * 3600 : 0) +
+               int.Parse(m.Groups[2].Value) * 60 + int.Parse(m.Groups[3].Value);
+    }
+
+    static readonly System.Text.Json.JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    public static string Json(System.Text.Json.Nodes.JsonNode n) => n.ToJsonString(JsonOpts);
+
+    /// <summary>Eerst naar een tijdelijk bestand, dan vervangen: een crash halverwege laat het oude bestand heel.</summary>
+    public static void WriteAtomic(string path, string text)
+    {
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, text);
+        File.Move(tmp, path, true);
+    }
+
+    public static string Slug(string s, int max = 60)
+    {
+        var x = Regex.Replace(s, @"[^\w\- ]+", "").Trim();
+        if (x.Length > max) x = x[..max].Trim();
+        return x;
+    }
+
+    // ------------------------------------------------------------------ audio
+
+    public static byte[] WavBytes(byte[] pcm)
+    {
+        using var ms = new MemoryStream();
+        using var w = new BinaryWriter(ms);
+        w.Write("RIFF"u8);
+        w.Write(36 + pcm.Length);
+        w.Write("WAVEfmt "u8);
+        w.Write(16);
+        w.Write((short)1);       // PCM
+        w.Write((short)1);       // mono
+        w.Write(SR);
+        w.Write(SR * 2);
+        w.Write((short)2);
+        w.Write((short)16);
+        w.Write("data"u8);
+        w.Write(pcm.Length);
+        w.Write(pcm);
+        w.Flush();
+        return ms.ToArray();
+    }
+
+    /// <summary>PCM uit een WAV-bestand: 16 kHz mono 16-bit (andere frequenties en stereo worden omgezet).</summary>
+    public static byte[] ReadWavPcm(byte[] wav)
+    {
+        int pos = 12, ch = 1, rate = SR, bits = 16;
+        byte[]? data = null;
+        while (pos + 8 <= wav.Length)
+        {
+            var id = System.Text.Encoding.ASCII.GetString(wav, pos, 4);
+            var len = BitConverter.ToInt32(wav, pos + 4);
+            var body = pos + 8;
+            if (id == "fmt ")
+            {
+                ch = BitConverter.ToInt16(wav, body + 2);
+                rate = BitConverter.ToInt32(wav, body + 4);
+                bits = BitConverter.ToInt16(wav, body + 14);
+            }
+            else if (id == "data")
+            {
+                len = Math.Min(len, wav.Length - body);
+                data = wav[body..(body + len)];
+                break;
+            }
+            pos = body + len + (len & 1);
+        }
+        if (data is null) throw new InvalidDataException("Geen geldig WAV-bestand");
+        if (bits != 16) throw new InvalidDataException("Alleen 16-bit WAV wordt ondersteund");
+        var s = new short[data.Length / 2];
+        Buffer.BlockCopy(data, 0, s, 0, s.Length * 2);
+        if (ch > 1)
+        {
+            var m = new short[s.Length / ch];
+            for (int i = 0; i < m.Length; i++)
+            {
+                int sum = 0;
+                for (int c = 0; c < ch; c++) sum += s[i * ch + c];
+                m[i] = (short)(sum / ch);
+            }
+            s = m;
+        }
+        if (rate != SR)
+        {
+            var step = rate / (double)SR;
+            var r = new short[(int)(s.Length / step)];
+            for (int i = 0; i < r.Length; i++) r[i] = s[(int)(i * step)];
+            s = r;
+        }
+        var outb = new byte[s.Length * 2];
+        Buffer.BlockCopy(s, 0, outb, 0, outb.Length);
+        return outb;
+    }
+
+    public static byte[] ReadPcmFile(string path) => ReadWavPcm(File.ReadAllBytes(path));
+
+    /// <summary>Versterk stille opnames (spreker ver van de microfoon) tot een piek van ~-6 dB.</summary>
+    public static byte[] Normalize(byte[] pcm, double target = 0.5, double maxGain = 8.0)
+    {
+        int n = pcm.Length / 2;
+        if (n == 0) return pcm;
+        int peak = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int v = Math.Abs((int)BitConverter.ToInt16(pcm, i * 2));
+            if (v > peak) peak = v;
+        }
+        double p = peak / 32768.0;
+        if (p <= 0 || p >= target) return pcm;
+        double g = Math.Min(maxGain, target / p);
+        if (g < 1.15) return pcm;
+        var outb = new byte[n * 2];
+        for (int i = 0; i < n; i++)
+        {
+            int v = (int)(BitConverter.ToInt16(pcm, i * 2) * g);
+            BitConverter.TryWriteBytes(outb.AsSpan(i * 2), (short)Math.Clamp(v, -32767, 32767));
+        }
+        return outb;
+    }
+
+    public static double Rms(ReadOnlySpan<byte> pcm)
+    {
+        int n = pcm.Length / 2;
+        if (n == 0) return 0;
+        double sum = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double v = (short)(pcm[i * 2] | (pcm[i * 2 + 1] << 8));
+            sum += v * v;
+        }
+        return Math.Sqrt(sum / n) / 32768.0;
+    }
+
+    /// <summary>WAV inlezen; mp3/m4a/… via ffmpeg als dat geïnstalleerd is.</summary>
+    public static byte[] LoadAudioFile(string path)
+    {
+        if (Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+            return ReadPcmFile(path);
+        var ff = FindOnPath("ffmpeg.exe")
+                 ?? throw new InvalidOperationException("Alleen .wav-bestanden, of installeer ffmpeg (winget install Gyan.FFmpeg) voor mp3/m4a/…");
+        var psi = new System.Diagnostics.ProcessStartInfo(ff)
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
+        };
+        foreach (var a in new[] { "-v", "error", "-i", path, "-ac", "1", "-ar", SR.ToString(), "-f", "s16le", "-" })
+            psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        using var ms = new MemoryStream();
+        var errTask = p.StandardError.ReadToEndAsync();
+        p.StandardOutput.BaseStream.CopyTo(ms);
+        p.WaitForExit();
+        if (p.ExitCode != 0) throw new InvalidOperationException("ffmpeg: " + errTask.Result.Trim());
+        return ms.ToArray();
+    }
+
+    static string? FindOnPath(string exe)
+    {
+        var paths = (Environment.GetEnvironmentVariable("PATH") ?? "") + ";" +
+                    (Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User) ?? "");
+        foreach (var d in paths.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                var f = Path.Combine(d.Trim(), exe);
+                if (File.Exists(f)) return f;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ tekst
+
+    static string[] NormWords(IList<string> words) =>
+        words.Select(w => Regex.Replace(w.ToLowerInvariant(), @"\W+", "")).ToArray();
+
+    static List<string> CollapseLoops(List<string> words, int maxN = 8, int keep = 2)
+    {
+        var norm = NormWords(words).ToList();
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (int n = 1; n <= maxN; n++)
+            {
+                int i = 0;
+                while (i + n * (keep + 1) <= words.Count)
+                {
+                    var pat = norm.GetRange(i, n);
+                    if (pat.Any(x => x != ""))
+                    {
+                        int reps = 1;
+                        while (i + (reps + 1) * n <= words.Count && norm.GetRange(i + reps * n, n).SequenceEqual(pat))
+                            reps++;
+                        if (reps > keep)
+                        {
+                            words.RemoveRange(i + keep * n, (reps - keep) * n);
+                            norm.RemoveRange(i + keep * n, (reps - keep) * n);
+                            changed = true;
+                        }
+                    }
+                    i++;
+                }
+            }
+        }
+        return words;
+    }
+
+    /// <summary>Herhalingslussen en '[stilte]'-markeringen weghalen.</summary>
+    public static string Dedupe(string text)
+    {
+        var outl = new List<string>();
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (Regex.IsMatch(line, @"^\s*[\[(]?\s*stilte\s*[\])]?\s*\.?\s*$", RegexOptions.IgnoreCase)) continue;
+            var m = Regex.Match(line, @"^(\s*[\w .'-]{1,30}:\s+)");
+            var (prefix, rest) = m.Success ? (m.Groups[1].Value, line[m.Length..]) : ("", line);
+            line = prefix + string.Join(' ', CollapseLoops(rest.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList()));
+            if (outl.Count >= 2 && line.Trim() != "" && line.Trim() == outl[^1].Trim() && line.Trim() == outl[^2].Trim())
+                continue;
+            outl.Add(line);
+        }
+        return string.Join('\n', outl).Trim();
+    }
+
+    /// <summary>
+    /// Brengt een transcriptie terug naar de vorm "Naam: tekst", één spreekbeurt per regel. Gemini wijkt daar soms van
+    /// af: vette namen (**Naam:**), tijdstempels ("00:05 [Naam]: ..."), kopregels ("Batched ... transcript:"), "---".
+    /// Opeenvolgende regels van dezelfde spreker worden samengevoegd.
+    /// </summary>
+    public static string CleanTranscript(string text, IEnumerable<string>? names = null)
+    {
+        var known = names?.Select(n => n.Trim()).Where(n => n != "").Append("Onbekend")
+                          .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        text = Regex.Replace(text, @"\*\*([^*\n]{1,40}?)\s*:\s*\*\*", "$1:");                // **Naam:**
+        text = Regex.Replace(text, @"\*\*([^*\n]{1,40}?)\*\*\s*:", "$1:");                  // **Naam**:
+        // "Bert: Goedemiddag. Tom: Goedemiddag." -> elke spreekbeurt op een eigen regel (alleen bekende namen, na een zinseinde)
+        if (known != null)
+            foreach (var n in known)
+                text = Regex.Replace(text, $@"(?<=[.?!…])[ \t]+(?={Regex.Escape(n)}:\s)", "\n");
+        var outl = new List<(string? Who, string Text)>();
+        foreach (var raw in text.Replace("\r", "").Split('\n'))
+        {
+            var l = raw.Trim();
+            if (l == "" || Regex.IsMatch(l, @"^([-*_]\s*){3,}$")) continue;
+            if (Regex.IsMatch(l, @"^[^:]{0,60}\b(transcript|transcriptie|batched|fast-forward)\b[^:]{0,60}:\s*$", RegexOptions.IgnoreCase)) continue;
+            l = Regex.Replace(l, @"^[-*•]\s+", "");
+            l = Regex.Replace(l, @"^\[?\d{1,2}:\d{2}(:\d{2})?\]?\s*", "");                 // tijdstempel vooraan
+            l = Regex.Replace(l, @"^\[([^\]\n]{1,40})\]\s*:", "$1:");                       // [Naam]:
+            var m = Regex.Match(l, @"^(\p{Lu}[\p{L}.'-]*(?: [\p{L}.'-]+){0,3}):\s*(.*)$");
+            string? who = m.Success ? m.Groups[1].Value.Trim() : null;
+            if (who != null && known != null && !known.Contains(who) && !known.Contains(who.Split(' ')[0])) who = null;
+            var body = who != null ? m.Groups[2].Value.Trim() : l;
+            if (body == "" && who == null) continue;
+            if (outl.Count > 0 && (who == null || who == outl[^1].Who) && outl[^1].Who != null)
+                outl[^1] = (outl[^1].Who, (outl[^1].Text + " " + body).Trim());
+            else outl.Add((who, body));
+        }
+        return string.Join("\n", outl.Select(x => x.Who != null ? $"{x.Who}: {x.Text}" : x.Text)).Trim();
+    }
+}
