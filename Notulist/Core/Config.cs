@@ -36,6 +36,8 @@ public static class Config
         ["series_current"] = "",
         ["language"] = "nl-BE",
         ["output_language"] = "",
+        ["assistant_model"] = "claude-sonnet-5-5",
+        ["assistant_interval_seconds"] = 90,
     };
 
     /// <summary>De standaardwaarde van een instelling (voor "standaard herstellen" in het instellingenvenster).</summary>

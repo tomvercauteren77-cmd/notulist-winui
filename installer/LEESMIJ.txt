@@ -23,6 +23,10 @@ Instellingen: klik het tandwiel rechtsboven (of druk Ctrl+,). Daar vul je ook la
 je ze (met Testen), en kies je de voorkeursmicrofoon, de taal van de vergadering en van het verslag, de modellen en
 de map voor je vergaderingen.
 
+AI-assistent (nieuw in 2.8, alleen met een Anthropic-sleutel): tabblad Assistent. Zet hem aan en Claude leest het
+gesprek mee en doet suggesties over het laatste onderwerp: vragen om nog te stellen, vergeten punten, wat nog
+afgesproken moet worden. F9 = nu een suggestie vragen; je kunt ook een eigen vraag typen.
+
 Microfoon testen: klik Testen naast de microfoon, vóór de eerste vergadering en telkens als je een andere
 ruimte, microfoon of headset gebruikt. Notulist stemt de opname af op het resultaat.
 

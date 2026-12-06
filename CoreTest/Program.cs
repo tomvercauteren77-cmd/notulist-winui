@@ -373,6 +373,8 @@ listener.Start();
 string? seenBody = null, seenBeta = null, seenPath = null;
 _ = Task.Run(async () =>
 {
+  for (int req = 0; req < 2; req++)          // 1: verslag (deel 6), 2: assistent (deel 10)
+  {
     var ctx = await listener.GetContextAsync();
     seenPath = ctx.Request.Url!.AbsolutePath;
     seenBeta = ctx.Request.Headers["anthropic-beta"];
@@ -389,6 +391,7 @@ _ = Task.Run(async () =>
     var b = Encoding.UTF8.GetBytes(sse);
     await ctx.Response.OutputStream.WriteAsync(b);
     ctx.Response.Close();
+  }
 });
 Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", $"http://127.0.0.1:{port}");
 Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", "test-nepsleutel");
@@ -433,6 +436,51 @@ Environment.SetEnvironmentVariable("NOTULIST_FAKE", "1");               // de Cl
 Check(await Gemini.CheckKey("x") is null && await Claude.CheckKey("x") is null, "Sleutels: testen in testmodus");
 Environment.SetEnvironmentVariable("NOTULIST_FAKE", fakeWas);
 Check(Config.Default("language")?.ToString() == "nl-BE" && Config.Default("bestaat_niet") is null, "Config: standaardwaarden");
+
+// 10. AI-assistent: transcriptie tot nu toe, opdracht, aanvraag
+Console.WriteLine("\n10. Assistent");
+{
+    var am = new Meeting("Assistenttest", "An\nBen", "Notulist", new Dictionary<string, string> { ["agenda"] = "1. Opening\n2. Budget 2027" }, false);
+    am.OwnName = "Tom";
+    am.SetNotes("Budget: max 5000 euro");
+    var chunks = new List<Chunk>
+    {
+        new() { Seq = 2, Start = 40, Dur = 20, Status = "klaar", Text = "Ben: Het budget is 6000 euro." },
+        new() { Seq = 0, Start = 0, Dur = 20, Status = "klaar", Text = "An: Welkom." },
+        new() { Seq = 1, Start = 20, Dur = 20, Status = "stil", Text = "" },
+    };
+    var marks = new List<AgendaMark> { new(0, "1. Opening"), new(35, "2. Budget 2027") };
+    var tr = Assistant.Transcript(chunks, marks);
+    Check(tr == "--- Agendapunt: 1. Opening [00:00] ---\n[00:00] An: Welkom.\n--- Agendapunt: 2. Budget 2027 [00:35] ---\n[00:40] Ben: Het budget is 6000 euro.",
+          "Assistent: transcriptie in volgorde, met tijden en agendapunten:\n" + tr);
+    Check(Assistant.Transcript(chunks.Where(c => c.Text == ""), marks) == "", "Assistent: zonder tekst leeg");
+    var cut = Assistant.Transcript(chunks, marks, 80);
+    Check(cut.StartsWith("(… het begin") && cut.EndsWith("6000 euro.") && !cut.Contains("Welkom"), "Assistent: lange vergadering, begin valt weg");
+    var prev = new List<Suggestion> { new(DateTime.Now, 30, "", "**Onderwerp:** Opening\n- Vraag naar de notulen") };
+    var pa = Assistant.Prompt(am, tr, prev, "");
+    Check(pa.Contains("LAATSTE gespreksonderwerp") && pa.Contains("6000 euro") && pa.Contains("max 5000 euro") && pa.Contains("2. Budget 2027")
+          && pa.Contains("Vraag naar de notulen") && pa.Contains("De gebruiker is Tom.") && pa.Contains("Schrijf in het Nederlands."),
+          "Assistent: opdracht met transcriptie, notities, agenda, eerdere suggesties en schrijftaal");
+    var pq = Assistant.Prompt(am, tr, prev, "Klopt het budget?");
+    Check(pq.Contains("\"Klopt het budget?\"") && !pq.Contains("LAATSTE gespreksonderwerp"), "Assistent: eigen vraag");
+    Check(Assistant.Available, "Assistent: beschikbaar met Anthropic-sleutel");
+    var streamed = new StringBuilder();
+    try
+    {
+        var at = await Assistant.Ask(am, tr, prev, "", t => streamed.Append(t), CancellationToken.None);
+        Check(at == "### 1. Opening\nNiet besproken." && streamed.ToString() == at, "Assistent: tekst komt gestreamd binnen");
+    }
+    catch (Exception e) { Check(false, "Assistent-aanroep: " + e.Message); }
+    var ab2 = JsonNode.Parse(seenBody ?? "{}")!;
+    Check(ab2["model"]?.ToString() == "claude-sonnet-5-5" && ab2["output_config"]?["effort"]?.ToString() == "low"
+          && ab2["max_tokens"]?.GetValue<int>() == 4000 && ab2["stream"]?.GetValue<bool>() == true, "Assistent: snel model, laag denkniveau, kort antwoord");
+    Assistant.Save(am, new Suggestion(DateTime.Now, 45, "Klopt het budget?", "**Onderwerp:** Budget\n- Notitie zegt 5000"));
+    var saved = File.ReadAllText(Path.Combine(am.Dir, "assistent.md"));
+    Check(saved.StartsWith("# Assistenttest: suggesties") && saved.Contains("(opname 00:45): Klopt het budget?") && saved.Contains("Notitie zegt 5000"),
+          "Assistent: bewaard in assistent.md");
+    Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", null);
+    Check(!Assistant.Available, "Assistent: niet beschikbaar zonder Anthropic-sleutel");
+}
 
 Console.WriteLine(fails == 0 ? "\nALLES OK" : $"\n{fails} FOUT(EN)");
 return fails;

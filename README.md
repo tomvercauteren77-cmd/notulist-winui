@@ -41,6 +41,12 @@ aanwezig heft het ook op.
   stiltewaarschuwing, **taal** van de vergadering (`language`: nl-BE, nl-NL, en, fr, de, multi) en van samenvatting/verslag
   (`output_language`, leeg = zelfde), schrijver, Claude-model en -denkniveau, Gemini-modellen, opslagmap en wachttijd zonder
   internet. Help en Instellingen zijn nu icoonknoppen die altijd rechts zichtbaar blijven.
+- **2.8.0 AI-assistent** (tabblad *Assistent*, alleen met een Anthropic-sleutel; `Core\Assistant.cs`,
+  `MainWindow.Assistant.cs`): aan/uit-schakelaar; actief vraagt hij bij nieuwe live-tekst, hoogstens om de
+  `assistant_interval_seconds` (90), Claude (`assistant_model`, standaard `claude-sonnet-5-5`, denkniveau laag, gestreamd)
+  om suggesties over het laatste gespreksonderwerp. Mee: live-transcriptie met tijden en agendapunten (de laatste 120.000
+  tekens), agenda, notities, open acties en de vorige 4 suggesties. *Nu vragen* (F9) of een eigen vraag kan altijd.
+  Bewaard in `assistent.md`; niet in het verslag.
 
 ## Nieuw in 2.5
 
@@ -110,6 +116,7 @@ dotnet run --project CoreTest -- "$env:TEMP\nt"
 | `Notulist\Core\Config.cs` | `%LOCALAPPDATA%\Notulist\config.json`, sleutels, logboek |
 | `Notulist\Core\Language.cs` | taal van de vergadering en van samenvatting/verslag |
 | `Notulist\MainWindow.Settings.cs` | instellingenvenster |
+| `Notulist\Core\Assistant.cs`, `Notulist\MainWindow.Assistant.cs` | AI-assistent tijdens de vergadering (Claude) |
 
 Pakketten: `Microsoft.WindowsAppSDK.WinUI`, `Microsoft.Windows.SDK.BuildTools`, `Anthropic`, `NAudio.Wasapi`.
 

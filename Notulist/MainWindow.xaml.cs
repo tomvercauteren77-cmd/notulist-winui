@@ -100,6 +100,7 @@ public sealed partial class MainWindow : Window
         VoicesChanged();
         ApplySeriesDocs();
         _player.Stopped += () => DispatcherQueue.TryEnqueue(UpdatePlayerUi);
+        UpdateAssistAvailability();
         _loading = false;
 
         // sneltoetsen
@@ -112,6 +113,12 @@ public sealed partial class MainWindow : Window
         AddAccel(VirtualKey.F8, VirtualKeyModifiers.None, AgendaNext);
         AddAccel(VirtualKey.F1, VirtualKeyModifiers.None, ShowHelp);
         AddAccel((VirtualKey)188, VirtualKeyModifiers.Control, () => _ = ShowSettings());     // Ctrl+, (komma)
+        AddAccel(VirtualKey.F9, VirtualKeyModifiers.None, () =>
+        {
+            if (!Assistant.Available || _meeting is null) return;
+            Tabs.SelectedItem = TabAssist;
+            _ = AskAssistant("");
+        });
         var alt = new KeyboardAccelerator { Key = VirtualKey.T, Modifiers = VirtualKeyModifiers.Menu };
         alt.Invoked += (_, e) => { InsertTime(); e.Handled = true; };
         NotesBox.KeyboardAccelerators.Add(alt);
@@ -1330,6 +1337,7 @@ public sealed partial class MainWindow : Window
         LevelBar.Value = _recording ? Meter(_micWatch.Level) : 0;
         SysLevelBar.Value = _recording && _system != null ? Meter(_sysWatch.Level) : 0;
         if (live) CheckSignals();
+        AssistTick();
         if (_player.Playing) StopPlayText.Text = $"Stop afspelen ({Util.FmtT(_player.Position)})";
         var m = _meeting;
         if (m is null) return;

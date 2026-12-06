@@ -395,6 +395,43 @@
                         </ScrollViewer>
                     </Grid>
                 </TabViewItem>
+                <TabViewItem x:Name="TabAssist" IsClosable="False" Visibility="Collapsed">
+                    <TabViewItem.Header>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE945;" FontSize="13" />
+                            <TextBlock Text="Assistent" />
+                        </StackPanel>
+                    </TabViewItem.Header>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Padding="16,10,16,0" Spacing="8">
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <ToggleSwitch x:Name="AssistToggle" OnContent="Assistent actief" OffContent="Assistent uit"
+                                              Toggled="AssistToggle_Toggled" MinWidth="0"
+                                              AutomationProperties.AutomationId="AssistToggle" />
+                                <Button x:Name="AssistNowBtn" Click="AssistNow_Click" VerticalAlignment="Center"
+                                        AutomationProperties.AutomationId="AssistNow"
+                                        ToolTipService.ToolTip="Nu suggesties vragen over het laatste onderwerp (F9)">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE945;" FontSize="13" />
+                                        <TextBlock Text="Nu vragen" />
+                                    </StackPanel>
+                                </Button>
+                                <ProgressRing x:Name="AssistBusy" IsActive="False" Width="18" Height="18" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <TextBox x:Name="AssistQuestion" PlaceholderText="Of stel een eigen vraag over het gesprek, bv. &quot;welke vraag moet ik nog stellen?&quot; (Enter)"
+                                     KeyDown="AssistQuestion_KeyDown" AutomationProperties.AutomationId="AssistQuestion" />
+                            <TextBlock x:Name="AssistHint" TextWrapping="Wrap" FontSize="13"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="1" Padding="16,8">
+                            <StackPanel x:Name="AssistPanel" Spacing="10" />
+                        </ScrollViewer>
+                    </Grid>
+                </TabViewItem>
             </TabView>
         </Grid>
 

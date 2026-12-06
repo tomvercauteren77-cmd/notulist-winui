@@ -156,21 +156,31 @@ public static class Claude
             r.Headers.Add("anthropic-version", "2023-06-01");
         });
 
-    public static async Task<string> Write(string prompt, CancellationToken ct = default)
+    /// <param name="model">standaard claude_model</param>
+    /// <param name="effort">standaard claude_effort</param>
+    /// <param name="onText">krijgt elk stukje tekst zodra het binnenkomt (streaming)</param>
+    /// <param name="fake">antwoord in testmodus</param>
+    public static async Task<string> Write(string prompt, CancellationToken ct = default, string? model = null, string? effort = null,
+                                           int maxTokens = 64000, Action<string>? onText = null, string? fake = null)
     {
-        var model = Config.Str("claude_model");
+        model ??= Config.Str("claude_model");
         if (Gemini.Fake)
         {
-            await Task.Delay(300, ct);
-            return "### Kernpunten\n- (testmodus, Claude)";
+            fake ??= "### Kernpunten\n- (testmodus, Claude)";
+            foreach (var part in fake.Split(' '))
+            {
+                await Task.Delay(300 / Math.Max(1, fake.Split(' ').Length) + 5, ct);
+                onText?.Invoke(part + " ");
+            }
+            return fake;
         }
         if (Unavailable() is string reason) throw new AiException(reason);
         var client = new AnthropicClient { ApiKey = Keys.Anthropic!, MaxRetries = 4, Timeout = TimeSpan.FromMinutes(15) };
         var p = new MessageCreateParams
         {
             Model = model,
-            MaxTokens = 64000,
-            OutputConfig = new BetaOutputConfig { Effort = EffortFrom(Config.Str("claude_effort")) },
+            MaxTokens = maxTokens,
+            OutputConfig = new BetaOutputConfig { Effort = EffortFrom(effort ?? Config.Str("claude_effort")) },
             Betas = ["server-side-fallback-2026-07-01"],
             // weigert het model (veiligheidsfilter), dan neemt een ander Claude-model het over
             Fallbacks = new Default(),
@@ -184,7 +194,10 @@ public static class Claude
             await foreach (var ev in client.Beta.Messages.CreateStreaming(p, ct))
             {
                 if (ev.TryPickContentBlockDelta(out var d) && d.Delta.TryPickText(out var t))
+                {
                     sb.Append(t.Text);
+                    onText?.Invoke(t.Text);
+                }
                 else if (ev.TryPickStart(out var s))
                     inTok = s.Message.Usage.InputTokens;
                 else if (ev.TryPickDelta(out var md))

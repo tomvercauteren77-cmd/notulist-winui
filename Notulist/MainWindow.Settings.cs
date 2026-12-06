@@ -166,6 +166,17 @@ public sealed partial class MainWindow
         panel.Children.Add(liveModel);
         Hint("Een model dat niet in de lijst staat, kun je zelf intypen.");
 
+        Section("Assistent (Claude)");
+        Hint("Tabblad Assistent, alleen met een Anthropic-sleutel: Claude leest de live-transcriptie mee en doet suggesties over het laatste onderwerp.");
+        var assistModel = Model("Model van de assistent", "assistant_model", ClaudeModels);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(assistModel, "SetAssistModel");
+        var assistEvery = new NumberBox
+        {
+            Header = "Hoogstens om de zoveel seconden een suggestie", Value = Math.Max(20, Config.Int("assistant_interval_seconds")),
+            Minimum = 20, Maximum = 900, SmallChange = 10, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, Width = 300,
+        };
+        panel.Children.Add(Row(assistModel, assistEvery));
+
         // ---------------------------------------------------------------- opslag en netwerk
         Section("Opslag en netwerk");
         var dirBox = new TextBox { Header = "Map voor de vergaderingen", Text = Config.Str("data_dir"), Width = 450 };
@@ -228,6 +239,8 @@ public sealed partial class MainWindow
         if (Text(finalModel) is { Length: > 0 } fm) SetIf("final_model", fm, "model eindtranscriptie");
         if (Text(summaryModel) is { Length: > 0 } sm) SetIf("summary_model", sm, "model samenvatting");
         if (Text(liveModel) is { Length: > 0 } lm) SetIf("live_model", lm, "model live");
+        if (Text(assistModel) is { Length: > 0 } am) SetIf("assistant_model", am, "model assistent");
+        if (!double.IsNaN(assistEvery.Value)) SetIf("assistant_interval_seconds", (int)Math.Clamp(assistEvery.Value, 20, 900), "interval assistent");
         if (dirBox.Text.Trim() is { Length: > 0 } dir) SetIf("data_dir", dir, "map");
         if (!double.IsNaN(netWait.Value)) SetIf("network_wait_seconds", (int)Math.Clamp(netWait.Value, 1, 240) * 60, "wachttijd netwerk");
         string? warn = null;
@@ -263,5 +276,6 @@ public sealed partial class MainWindow
         finally { _loading = was; }
         if (!_recording) ApplyMicProfile();
         UpdatePrepSummary();
+        UpdateAssistAvailability();
     }
 }

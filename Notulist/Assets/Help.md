@@ -71,6 +71,16 @@ Kies je een reeks, dan staan het **verslag van de vorige keer** en de **open act
 - **Pauze** (Ctrl+Shift+P): wat dan gezegd wordt, komt niet in de opname.
 - **Live**: de transcriptie verschijnt per 15 à 30 seconden.
 
+### AI-assistent
+
+Het tabblad **Assistent** verschijnt alleen als er een Anthropic-sleutel (Claude) ingesteld is.
+
+- Zet **Assistent actief** aan. Claude leest dan de live-transcriptie tot nu toe mee, samen met de agenda, je notities en de open acties, en geeft suggesties over het **laatste gespreksonderwerp**: een vraag die nog gesteld moet worden, een vergeten punt of risico, iets wat nog afgesproken moet worden (wie, wat, tegen wanneer), of een tegenspraak met wat eerder gezegd werd.
+- Er komt een nieuwe suggestie zodra er nieuwe tekst is, hoogstens om de 90 seconden (in te stellen). De nieuwste staat bovenaan.
+- **Nu vragen** (of **F9**) vraagt meteen een suggestie. In het tekstvak kun je ook een eigen vraag stellen, bv. *welke vraag moet ik nog stellen?* of *klopt dit bedrag met het vorige verslag?*, en Enter drukken.
+- De suggesties staan ook in `assistent.md` in de map van de vergadering. Ze komen niet in het verslag.
+- De assistent werkt met de live-transcriptie, die soms fouten en verkeerde namen bevat.
+
 ### Bewaking van de opname
 
 Naast de timer staan niveaumeters: **Mic** (microfoon) en **PC** (computergeluid, bij online vergaderingen). Notulist waarschuwt in de statusbalk, en de knop op de taakbalk knippert, als:
@@ -127,6 +137,7 @@ Klik rechtsboven op het tandwiel of druk **Ctrl+,**. Wijzigingen gelden pas na *
 | Opname | Je voorkeursmicrofoon, of computergeluid standaard mee opgenomen wordt, *Jouw naam*, en na hoeveel seconden stilte Notulist waarschuwt. |
 | Taal | De taal van de vergadering (Nederlands Vlaanderen of Nederland, Engels, Frans, Duits of meertalig) en de taal van de samenvatting, het verslag en de acties. De transcriptie blijft altijd in de gesproken taal. |
 | Samenvatting en verslag | Gemini of Claude als schrijver, het Claude-model en hoe grondig Claude nadenkt, en de Gemini-modellen voor de transcriptie en het verslag. Een nieuwer model kun je zelf intypen. |
+| Assistent (Claude) | Het Claude-model van de assistent (standaard Sonnet, snel) en hoe vaak hij hoogstens een suggestie geeft. |
 | Opslag en netwerk | De map voor je vergaderingen en hoe lang de verwerking zonder internet wacht. |
 
 De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzigen; Notulist onthoudt je laatste keuze.
@@ -149,6 +160,7 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 | Ctrl+Shift+S | Opname starten / stoppen |
 | Ctrl+Shift+P | Pauze / hervatten |
 | F8 | Volgend agendapunt |
+| F9 | Assistent: nu suggesties vragen |
 | Alt+T | Tijdstip in de notities |
 
 ## Waar staat wat
@@ -159,6 +171,7 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 | Verslag, samenvatting | verslag - <titel>.docx, samenvatting - <titel>.docx |
 | Transcriptie, notities | transcriptie.md, notities.md |
 | Acties | acties.md, acties.json |
+| Suggesties van de assistent | assistent.md |
 | Opname | opname.wav en de map stukken |
 | Instellingen | %LOCALAPPDATA%\Notulist\config.json |
 | Logboek | %LOCALAPPDATA%\Notulist\notulist.log |
@@ -166,5 +179,6 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 ## Privacy en kosten
 
 - De audio gaat naar Google Gemini. Zet facturering aan op je Google-project: in het gratis abonnement gebruikt Google je audio om zijn producten te verbeteren. Ga na of het beleid van je werkgever dit toelaat.
-- Schrijft Claude het verslag, dan gaat de tekst (geen audio) naar Anthropic, dat API-gegevens niet gebruikt om modellen te trainen.
+- Schrijft Claude het verslag, of staat de assistent aan, dan gaat de tekst (geen audio) naar Anthropic, dat API-gegevens niet gebruikt om modellen te trainen.
+- De assistent stuurt bij elke suggestie de hele transcriptie tot dan mee: hoe langer de vergadering en hoe korter het interval, hoe meer hij kost. Volg het verbruik in de Anthropic Console.
 - Kosten: ongeveer €0,15 tot €0,50 per uur vergadering.
