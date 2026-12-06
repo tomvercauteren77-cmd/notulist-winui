@@ -174,7 +174,9 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 | Suggesties van de assistent | assistent.md |
 | Opname | opname.wav en de map stukken |
 | Instellingen | %LOCALAPPDATA%\Notulist\config.json |
-| Logboek | %LOCALAPPDATA%\Notulist\notulist.log |
+| Logboek | %LOCALAPPDATA%\Notulist\notulist.log (vanaf 5 MB wordt het oude notulist.vorige.log) |
+
+Liep er iets mis? Notulist probeert verder te werken en meldt "Er liep iets mis" in de statusbalk. In het logboek staat dan een blok **ONVERWACHTE FOUT** met de fout en je laatste handelingen (welke knoppen en tabbladen, geen ingetypte tekst). Stuur dat blok mee als je het probleem meldt.
 
 ## Privacy en kosten
 

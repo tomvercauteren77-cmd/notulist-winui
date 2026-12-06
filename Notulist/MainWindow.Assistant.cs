@@ -130,11 +130,15 @@ public sealed partial class MainWindow
             if (Interlocked.Exchange(ref dirty, 1) == 1) return;
             DispatcherQueue.TryEnqueue(async () =>
             {
-                await Task.Delay(150);
-                Interlocked.Exchange(ref dirty, 0);
-                string now;
-                lock (sb) now = sb.ToString();
-                if (!ct.IsCancellationRequested) Render.Markdown(body, now);
+                try
+                {
+                    await Task.Delay(150);
+                    Interlocked.Exchange(ref dirty, 0);
+                    string now;
+                    lock (sb) now = sb.ToString();
+                    if (!ct.IsCancellationRequested) Render.Markdown(body, now);
+                }
+                catch (Exception e) { Log.Crash("assistent tonen", e); }
             });
         }
         try

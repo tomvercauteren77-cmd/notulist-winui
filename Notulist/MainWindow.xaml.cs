@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -64,6 +64,7 @@ public sealed partial class MainWindow : Window
     List<ActionItem> _actions = new();
     int _actionsSeen = -1;
     bool _actionsDirty;
+    DispatcherTimer? _testCrash;
 
     public MainWindow()
     {
@@ -99,9 +100,20 @@ public sealed partial class MainWindow : Window
         ApplyMicProfile();
         VoicesChanged();
         ApplySeriesDocs();
-        _player.Stopped += () => DispatcherQueue.TryEnqueue(UpdatePlayerUi);
+        _player.Stopped += () => OnUi("naluisteren", UpdatePlayerUi);
         UpdateAssistAvailability();
         _loading = false;
+        HookTrace();
+
+        // alleen in testmodus: NOTULIST_TEST_CRASH=<s> werpt na zoveel seconden een fout op in de interface
+        // (test van de foutafhandeling en het logboek)
+        if (Environment.GetEnvironmentVariable("NOTULIST_FAKE") == "1" &&
+            int.TryParse(Environment.GetEnvironmentVariable("NOTULIST_TEST_CRASH"), out var crashAfter))
+        {
+            _testCrash = new DispatcherTimer { Interval = TimeSpan.FromSeconds(crashAfter) };
+            _testCrash.Tick += (_, _) => { _testCrash.Stop(); throw new InvalidOperationException("testfout (NOTULIST_TEST_CRASH)"); };
+            _testCrash.Start();
+        }
 
         // sneltoetsen
         AddAccel(VirtualKey.S, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () =>
@@ -129,7 +141,7 @@ public sealed partial class MainWindow : Window
         _timer.Tick += (_, _) =>
         {
             try { UpdateTick(); }
-            catch (Exception e) { Log.Write("update-fout: " + e); }
+            catch (Exception e) { TickError(e); }
         };
         _timer.Start();
         Root.Loaded += OnLoaded;
@@ -1057,7 +1069,7 @@ public sealed partial class MainWindow : Window
                 }
             }
         }
-        if (done is { } d) DispatcherQueue.TryEnqueue(() => FinishVoice(d.Item1, d.Item2));
+        if (done is { } d) OnUi("stemvoorbeeld", () => FinishVoice(d.Item1, d.Item2));
     }
 
     async void Start_Click(object sender, RoutedEventArgs e)
@@ -1646,6 +1658,16 @@ public sealed partial class MainWindow : Window
     void RebuildActions()
     {
         ActionsPanel.Children.Clear();
+        UpdateActionsHint();
+        if (_actions.Count == 0) return;
+        var head = ActionRow(null);
+        ActionsPanel.Children.Add(head);
+        foreach (var a in _actions.OrderBy(a => a.Soort == "beslissing").ThenBy(a => a.Status == "afgerond"))
+            ActionsPanel.Children.Add(ActionRow(a));
+    }
+
+    void UpdateActionsHint()
+    {
         var open = _actions.Count(a => a.IsOpen);
         ActionsHint.Text = _meeting is null
             ? (_actions.Count > 0
@@ -1654,11 +1676,6 @@ public sealed partial class MainWindow : Window
                                        : "Na het verslag staan hier de acties en beslissingen. Met een vergaderreeks gaan open acties vanzelf mee naar de volgende vergadering.")
             : $"{_actions.Count(a => a.Soort == "actie")} acties ({open} open), {_actions.Count(a => a.Soort == "beslissing")} beslissingen. " +
               "Bewaard in acties.json en acties.md; open acties gaan mee naar de volgende vergadering van de reeks.";
-        if (_actions.Count == 0) return;
-        var head = ActionRow(null);
-        ActionsPanel.Children.Add(head);
-        foreach (var a in _actions.OrderBy(a => a.Soort == "beslissing").ThenBy(a => a.Status == "afgerond"))
-            ActionsPanel.Children.Add(ActionRow(a));
     }
 
     Grid ActionRow(ActionItem? a)
@@ -1674,13 +1691,15 @@ public sealed partial class MainWindow : Window
                 Put(new TextBlock { Text = hdr[i], FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Res("TextFillColorSecondaryBrush") }, i);
             return g;
         }
-        Put(new FontIcon
+        var icon = new FontIcon { FontSize = 14, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 8, 0, 0) };
+        void SetIcon()
         {
-            Glyph = a.Soort == "beslissing" ? "\uE73E" : a.Status == "afgerond" ? "\uE930" : "\uE8FB", FontSize = 14,
-            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 8, 0, 0),
-            Foreground = a.Soort == "beslissing" ? Render.AgendaBrush : a.Status == "afgerond" ? OkFg : Render.NameBrush,
-        }, 0);
-        ToolTipService.SetToolTip(g.Children[^1], a.Soort == "beslissing" ? "Beslissing" : "Actie");
+            icon.Glyph = a.Soort == "beslissing" ? "\uE73E" : a.Status == "afgerond" ? "\uE930" : "\uE8FB";
+            icon.Foreground = a.Soort == "beslissing" ? Render.AgendaBrush : a.Status == "afgerond" ? OkFg : Render.NameBrush;
+        }
+        SetIcon();
+        Put(icon, 0);
+        ToolTipService.SetToolTip(icon, a.Soort == "beslissing" ? "Beslissing" : "Actie");
         var wat = new StackPanel { Spacing = 2 };
         var watBox = new TextBox { Text = a.Wat, TextWrapping = TextWrapping.Wrap, AcceptsReturn = false, PlaceholderText = a.Soort == "beslissing" ? "Wat werd beslist" : "Wat moet er gebeuren" };
         watBox.TextChanged += (_, _) => { a.Wat = watBox.Text; ActionEdited(a); };
@@ -1700,14 +1719,19 @@ public sealed partial class MainWindow : Window
             tegen.TextChanged += (_, _) => { a.Tegen = tegen.Text; ActionEdited(a); };
             Put(tegen, 3);
             var st = new ComboBox { ItemsSource = StatusOptions, SelectedItem = a.Status, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(st, "Status");
             st.SelectionChanged += (_, _) =>
             {
                 if (st.SelectedItem is string v && v != a.Status)
                 {
                     a.Status = v;
                     ActionEdited(a);
+                    Log.Step("actie status: " + v);
                     SaveActionsNow();
-                    RebuildActions();
+                    // Alleen icoon en uitleg bijwerken, niet de tabel herbouwen terwijl de keuzelijst nog dichtklapt.
+                    // De volgorde (afgerond onderaan) volgt bij de volgende keer tonen.
+                    SetIcon();
+                    UpdateActionsHint();
                 }
             };
             Put(st, 4);
@@ -1717,16 +1741,40 @@ public sealed partial class MainWindow : Window
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(del, "Weghalen");
         del.Click += (_, _) =>
         {
-            _actions.Remove(a);
+            if (!_actions.Remove(a)) return;            // dubbelklik: al weg
+            Log.Write($"{a.Soort} weggehaald");
             _actionsDirty = true;
             SaveActionsNow();
-            RebuildActions();
+            del.IsEnabled = false;
+            RemoveActionRowLater(g);                     // niet de knop weghalen binnen zijn eigen klik
         };
         Put(del, 5);
         foreach (var tb in g.Children.OfType<TextBox>()) tb.LostFocus += (_, _) => SaveActionsNow();
         foreach (var sp in g.Children.OfType<StackPanel>())
             foreach (var tb in sp.Children.OfType<TextBox>()) tb.LostFocus += (_, _) => SaveActionsNow();
         return g;
+    }
+
+    /// <summary>
+    /// Eén rij weghalen ná de lopende klik (focus eerst naar een vaste knop), niet de hele tabel herbouwen binnen de
+    /// klik van een knop die zelf in die tabel staat.
+    /// Let op: in WinUI 2.6.5 (Windows 26300) geeft het eerste weghalen van een rij nadat er ergens een keuzelijst open
+    /// is geweest één LayoutCycleException, wat de rij ook bevat. App.UnhandledException vangt die op; de layout
+    /// herstelt zich bij de volgende doorgang. Vroeger sloot Notulist daardoor af.
+    /// </summary>
+    void RemoveActionRowLater(Grid row)
+    {
+        AddActionBtn.Focus(FocusState.Programmatic);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            try
+            {
+                ActionsPanel.Children.Remove(row);
+                if (_actions.Count == 0) ActionsPanel.Children.Clear();     // ook de kopregel
+                UpdateActionsHint();
+            }
+            catch (Exception e) { Log.Crash("actie weghalen", e); }
+        });
     }
 
     void ActionEdited(ActionItem a)
@@ -1758,6 +1806,7 @@ public sealed partial class MainWindow : Window
             Sinds = (_meeting?.Created ?? DateTime.Now).ToString("dd-MM-yyyy"), Bron = _meeting?.Title ?? TitleBox.Text,
         };
         _actions.Add(a);
+        Log.Write($"{kind} toegevoegd");
         _actionsDirty = true;
         SaveActionsNow();
         RebuildActions();

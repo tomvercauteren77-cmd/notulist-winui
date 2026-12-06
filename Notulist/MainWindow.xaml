@@ -384,7 +384,7 @@
                         </Grid.RowDefinitions>
                         <StackPanel Padding="16,10,16,0" Spacing="6">
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <Button Content="+ Actie" Click="AddAction_Click" Tag="actie" />
+                                <Button x:Name="AddActionBtn" Content="+ Actie" Click="AddAction_Click" Tag="actie" />
                                 <Button Content="+ Beslissing" Click="AddAction_Click" Tag="beslissing" />
                                 <Button x:Name="ExtractActionsBtn" Content="Opnieuw ophalen uit het verslag" Click="ExtractActions_Click" Visibility="Collapsed" />
                             </StackPanel>

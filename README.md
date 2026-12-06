@@ -47,6 +47,16 @@ aanwezig heft het ook op.
   om suggesties over het laatste gespreksonderwerp. Mee: live-transcriptie met tijden en agendapunten (de laatste 120.000
   tekens), agenda, notities, open acties en de vorige 4 suggesties. *Nu vragen* (F9) of een eigen vraag kan altijd.
   Bewaard in `assistent.md`; niet in het verslag.
+- **2.8.1 Foutafhandeling** (`App.xaml.cs`, `Log.Crash`/`Log.Step` in `Core\Config.cs`, `MainWindow.Trace.cs`): een fout in de
+  interface sluit Notulist niet meer af (`Handled`), maar komt volledig in het logboek (soort, HRESULT, stapelspoor,
+  onderliggende fouten) met de laatste 40 handelingen (klikken, tabbladen; geen tekst). Ook fouten op achtergrondthreads en
+  vergeten taken. Startregel met datum, versie en Windows-build; logboek roteert bij 5 MB. Crash bij acties weghalen: in WinUI
+  2.6.5 op Windows 26300 geeft het eerste weghalen van een actierij nadat er ergens een keuzelijst open was (bv.
+  *Vergaderreeks*) één `LayoutCycleException`, wat de rij ook bevat (tekstvakken, keuzelijst, tooltips, focus en
+  `ScrollViewer` uitgesloten). Die werd niet opgevangen, dus Notulist sloot. Nu wordt ze gelogd en hersteld (geen melding);
+  daarnaast haalt weghalen na de klik alleen die rij weg en herbouwt een statuswijziging de tabel niet meer terwijl de
+  keuzelijst dichtklapt. Fouten in `DispatcherQueue`-callbacks (die niet bij `UnhandledException` komen) gaan via `OnUi`.
+  Test: in testmodus werpt `NOTULIST_TEST_CRASH=<seconden>` na zoveel seconden een fout op in de interface.
 
 ## Nieuw in 2.5
 
@@ -116,6 +126,7 @@ dotnet run --project CoreTest -- "$env:TEMP\nt"
 | `Notulist\Core\Config.cs` | `%LOCALAPPDATA%\Notulist\config.json`, sleutels, logboek |
 | `Notulist\Core\Language.cs` | taal van de vergadering en van samenvatting/verslag |
 | `Notulist\MainWindow.Settings.cs` | instellingenvenster |
+| `Notulist\MainWindow.Trace.cs` | spoor van handelingen voor het logboek, melding na een opgevangen fout |
 | `Notulist\Core\Assistant.cs`, `Notulist\MainWindow.Assistant.cs` | AI-assistent tijdens de vergadering (Claude) |
 
 Pakketten: `Microsoft.WindowsAppSDK.WinUI`, `Microsoft.Windows.SDK.BuildTools`, `Anthropic`, `NAudio.Wasapi`.

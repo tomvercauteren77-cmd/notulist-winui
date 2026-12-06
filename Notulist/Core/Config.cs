@@ -142,6 +142,12 @@ public static class Log
     public static event Action<string>? Line;
     static readonly object L = new();
 
+    const long MaxSize = 5_000_000;           // daarboven wordt het logboek notulist.vorige.log
+    const int MaxSteps = 40;
+    static readonly Queue<string> Steps = new();
+
+    public static string FilePath => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Config.Path)!, "notulist.log");
+
     public static void Write(string msg)
     {
         var line = DateTime.Now.ToString("HH:mm:ss ") + msg;
@@ -150,12 +156,50 @@ public static class Log
         {
             try
             {
-                var dir = System.IO.Path.GetDirectoryName(Config.Path)!;
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(System.IO.Path.Combine(dir, "notulist.log"), line + Environment.NewLine);
+                var path = FilePath;
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                if (File.Exists(path) && new FileInfo(path).Length > MaxSize)
+                    File.Move(path, System.IO.Path.ChangeExtension(path, ".vorige.log"), true);
+                File.AppendAllText(path, line + Environment.NewLine);
             }
             catch { /* logboek is niet belangrijk genoeg om op te falen */ }
         }
         Line?.Invoke(line);
+    }
+
+    /// <summary>Begin van een sessie: datum, versie en Windows-versie (de regels zelf hebben alleen een uur).</summary>
+    public static void Start(string version)
+    {
+        Write($"===== Notulist {version} gestart op {DateTime.Now:yyyy-MM-dd}, Windows {Environment.OSVersion.Version}, " +
+              $".NET {Environment.Version}, proces {Environment.ProcessId}");
+    }
+
+    /// <summary>Een handeling van de gebruiker onthouden (niet naar het bestand); bij een fout komen de laatste mee in het logboek.</summary>
+    public static void Step(string what)
+    {
+        lock (L)
+        {
+            Steps.Enqueue(DateTime.Now.ToString("HH:mm:ss.fff ") + what);
+            while (Steps.Count > MaxSteps) Steps.Dequeue();
+        }
+    }
+
+    /// <summary>Een onverwachte fout volledig in het logboek: soort, foutcode, melding, stapelspoor, onderliggende fouten en de laatste handelingen.</summary>
+    public static void Crash(string where, Exception? ex, string? message = null)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"!!!!! ONVERWACHTE FOUT ({where})");
+        if (!string.IsNullOrWhiteSpace(message)) sb.AppendLine("melding: " + message.Trim());
+        for (var (e, depth) = (ex, 0); e is not null && depth < 6; e = e.InnerException, depth++)
+        {
+            sb.AppendLine($"{(depth == 0 ? "fout" : "onderliggend")}: {e.GetType().FullName} (0x{e.HResult:X8})");
+            sb.AppendLine("  " + e.Message.Trim().Replace("\n", "\n  "));
+            if (!string.IsNullOrWhiteSpace(e.StackTrace)) sb.AppendLine(e.StackTrace.TrimEnd());
+        }
+        string[] steps;
+        lock (L) steps = Steps.ToArray();
+        sb.AppendLine("laatste handelingen:" + (steps.Length == 0 ? " (geen)" : ""));
+        foreach (var s in steps) sb.AppendLine("  " + s);
+        Write(sb.ToString().TrimEnd());
     }
 }
