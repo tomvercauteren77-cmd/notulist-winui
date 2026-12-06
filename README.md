@@ -72,7 +72,9 @@ aanwezig heft het ook op.
   slot nodig heeft).
 - **CI** (`.github/workflows/ci.yml`): bij elke push naar `main` en elke pull request bouwt een Windows-runner de app met
   `installer\build.ps1` en draait CoreTest met `NOTULIST_NO_HARDWARE=1` (microfoon-, afspeel- en computergeluidtests
-  overgeslagen; die draai je lokaal).
+  overgeslagen; die draai je lokaal). Echte microfoons, headsets, loskoppelen en meerdere afspeelapparaten test je met
+  de hand volgens [`docs/hardwaretests.md`](docs/hardwaretests.md), vóór een release.
+- `Recorder` is eenmalig: één `Start` per object (een tweede geeft een fout); maak voor elke opname een nieuwe.
 
 ## Nieuw in 2.5
 

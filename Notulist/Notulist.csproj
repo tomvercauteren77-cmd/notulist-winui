@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -17,7 +17,7 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
-    <Version>2.8.3</Version>
+    <Version>2.8.4</Version>
     <Product>Notulist</Product>
     <SatelliteResourceLanguages>nl;en</SatelliteResourceLanguages>
     <ApplicationIcon>Assets\notulist.ico</ApplicationIcon>

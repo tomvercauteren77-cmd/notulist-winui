@@ -107,8 +107,13 @@ for (int round = 1; round <= 2 && Hardware($"Microfoon opnemen, ronde {round}");
 {
     var sw = System.Diagnostics.Stopwatch.StartNew();
     string? err = null;
-    try { new Recorder(9999, _ => { }).Start(); } catch (Exception e) { err = e.GetType().Name + ": " + e.Message; }
+    var once = new Recorder(9999, _ => { });
+    try { once.Start(); } catch (Exception e) { err = e.GetType().Name + ": " + e.Message; }
     Check(err != null && sw.Elapsed < TimeSpan.FromSeconds(5), $"Onbestaande microfoon geeft meteen een fout ({sw.Elapsed.TotalSeconds:0.0} s): {err}");
+    // eenmalig: een tweede Start op hetzelfde object wordt geweigerd (geen oude toestand erven)
+    string? again = null;
+    try { once.Start(); } catch (InvalidOperationException e) { again = e.Message; }
+    Check(again?.Contains("al gestart") == true, "Recorder is eenmalig: tweede Start geweigerd");
 }
 
 // 3b. Computergeluid: een toon van 440 Hz afspelen en terugvinden in de mix (microfoon = stilte)

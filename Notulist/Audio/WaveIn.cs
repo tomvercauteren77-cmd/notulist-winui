@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Notulist;
 
-/// <summary>Microfoon opnemen via winmm waveIn: 16 kHz, mono, 16-bit, buffers van 100 ms.</summary>
+/// <summary>Microfoon opnemen via winmm waveIn: 16 kHz, mono, 16-bit, buffers van 100 ms. Eenmalig: één Start per object.</summary>
 public sealed class Recorder
 {
     public const uint WaveMapper = 0xFFFFFFFF;          // Windows-standaardapparaat
@@ -94,8 +94,16 @@ public sealed class Recorder
         _nBuffers = nBuffers;
     }
 
+    int _started;
+
+    /// <summary>
+    /// Opname starten. Een Recorder is eenmalig: na Stop (of een fout) maak je een nieuwe. Zo kan een tweede start
+    /// nooit een oude toestand (_opened, _error, Failure) of een nog lopende opnamethread erven.
+    /// </summary>
     public void Start()
     {
+        if (Interlocked.Exchange(ref _started, 1) == 1)
+            throw new InvalidOperationException("Deze Recorder is al gestart; maak voor een nieuwe opname een nieuwe Recorder.");
         _run = true;
         _thread = new Thread(Loop) { IsBackground = true, Name = "opname" };
         _thread.Start();
