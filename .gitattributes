@@ -1,0 +1,12 @@
+# Overal LF, ook bij een checkout op Windows (core.autocrlf): de prompts in Prompts.cs zijn meerregelige
+# raw strings, en hun regeleinden komen uit het bronbestand. Anders verschillen de prompts per machine.
+* text=auto eol=lf
+
+# Batchbestanden hebben CRLF nodig
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.png binary
+*.ico binary
+*.wav binary
+*.docx binary
