@@ -57,6 +57,13 @@ aanwezig heft het ook op.
   daarnaast haalt weghalen na de klik alleen die rij weg en herbouwt een statuswijziging de tabel niet meer terwijl de
   keuzelijst dichtklapt. Fouten in `DispatcherQueue`-callbacks (die niet bij `UnhandledException` komen) gaan via `OnUi`.
   Test: in testmodus werpt `NOTULIST_TEST_CRASH=<seconden>` na zoveel seconden een fout op in de interface.
+- **2.8.2 Audio robuuster** (na een code-review): de microfoon geeft een duidelijke fout als hij niet binnen 10 s opent
+  (vroeger ging de app na 3 s door alsof de opname liep). Faalt het openen halverwege, dan worden de buffers eerst
+  teruggevraagd (`waveInReset`, `waveInUnprepareHeader`) en pas na een gelukte `waveInClose` vrijgegeven; geheugen dat
+  Windows nog vasthoudt, wordt nooit vrijgegeven. Computergeluid: float of geheel getal volgt uit het subformaat van
+  `WAVE_FORMAT_EXTENSIBLE` (niet uit "32 bit"); onbekende formaten worden overgeslagen met een logregel
+  (`SystemAudio.KindOf`/`ToMono`, getest in CoreTest 11). De zoektimer voor nieuwe apparaten overlapt zichzelf niet meer,
+  zodat een traag apparaat niet dubbel gemengd wordt.
 
 ## Nieuw in 2.5
 

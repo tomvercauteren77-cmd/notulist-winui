@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using Notulist;
@@ -82,6 +82,27 @@ var wav = Util.WavBytes(pcm);
 Check(Util.ReadWavPcm(wav).SequenceEqual(pcm), "WAV heen en terug");
 Check(Util.Rms(Util.Normalize(pcm)) > Util.Rms(pcm) * 3, "Normalize versterkt stille opname");
 Check(Recorder.ListDevices().Count >= 1, "Microfoons: " + string.Join(", ", Recorder.ListDevices().Select(d => d.Name)));
+// 3a. echte microfoon: twee keer kort starten en stoppen (opruimen moet het apparaat vrijgeven)
+for (int round = 1; round <= 2; round++)
+{
+    long got = 0;
+    var rec = new Recorder(Recorder.WaveMapper, d => Interlocked.Add(ref got, d.Length));
+    try
+    {
+        rec.Start();
+        Thread.Sleep(2000);
+        rec.Stop();
+        // 2 s opnemen, minstens 1 s audio verwacht (de eerste keer openen kost wat opstarttijd)
+        Check(got >= 32000, $"Microfoon opnemen, ronde {round}: {got} bytes in 2 s");
+    }
+    catch (Exception e) { Check(false, $"Microfoon opnemen, ronde {round}: " + e.Message); }
+}
+{
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    string? err = null;
+    try { new Recorder(9999, _ => { }).Start(); } catch (Exception e) { err = e.GetType().Name + ": " + e.Message; }
+    Check(err != null && sw.Elapsed < TimeSpan.FromSeconds(5), $"Onbestaande microfoon geeft meteen een fout ({sw.Elapsed.TotalSeconds:0.0} s): {err}");
+}
 
 // 3b. Computergeluid: een toon van 440 Hz afspelen en terugvinden in de mix (microfoon = stilte)
 using (var sys = new SystemAudio())
@@ -480,6 +501,47 @@ Console.WriteLine("\n10. Assistent");
           "Assistent: bewaard in assistent.md");
     Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", null);
     Check(!Assistant.Available, "Assistent: niet beschikbaar zonder Anthropic-sleutel");
+}
+
+// --------------------------------------------------------------------------------------------------- 11
+Console.WriteLine("\n11. Audioformaten computergeluid");
+{
+    var pcmGuid = new Guid("00000001-0000-0010-8000-00aa00389b71");
+    var fltGuid = new Guid("00000003-0000-0010-8000-00aa00389b71");
+    var K = SystemAudio.KindOf;
+    // NAudio 2.2.1 kiest het subformaat zelf (32 bit = float); voor de test het veld rechtstreeks zetten
+    static NAudio.Wave.WaveFormatExtensible Ext(int rate, int bits, int ch, Guid sub)
+    {
+        var x = new NAudio.Wave.WaveFormatExtensible(rate, bits, ch);
+        var fld = typeof(NAudio.Wave.WaveFormatExtensible).GetField("subFormat", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                  ?? throw new InvalidOperationException("veld subFormat niet gevonden");
+        fld.SetValue(x, sub);
+        return x;
+    }
+    Check(K(NAudio.Wave.WaveFormat.CreateIeeeFloatWaveFormat(48000, 2)) == SystemAudio.SampleKind.Float, "Formaat: IEEE float");
+    Check(K(new NAudio.Wave.WaveFormat(48000, 16, 2)) == SystemAudio.SampleKind.Pcm, "Formaat: 16-bit PCM");
+    Check(K(Ext(48000, 32, 2, fltGuid)) == SystemAudio.SampleKind.Float, "Formaat: extensible 32-bit float");
+    Check(K(Ext(48000, 32, 2, pcmGuid)) == SystemAudio.SampleKind.Pcm, "Formaat: extensible 32-bit geheel getal is PCM, geen float");
+    Check(K(Ext(48000, 24, 2, pcmGuid)) == SystemAudio.SampleKind.Pcm, "Formaat: extensible 24-bit PCM");
+    Check(K(Ext(48000, 32, 2, Guid.NewGuid())) == SystemAudio.SampleKind.Unsupported, "Formaat: onbekend subformaat geweigerd");
+    Check(K(new NAudio.Wave.WaveFormat(48000, 8, 1)) == SystemAudio.SampleKind.Unsupported, "Formaat: 8-bit geweigerd");
+
+    static bool Near(float a, float b) => Math.Abs(a - b) < 1e-4;
+    // stereo, links 0,5 en rechts -0,25 -> mono 0,125
+    var f32 = new byte[8]; BitConverter.GetBytes(0.5f).CopyTo(f32, 0); BitConverter.GetBytes(-0.25f).CopyTo(f32, 4);
+    var m1 = SystemAudio.ToMono(f32, 8, 2, 32, SystemAudio.SampleKind.Float);
+    Check(m1.Length == 1 && Near(m1[0], 0.125f), "Omzetten: 32-bit float stereo naar mono");
+    var i32 = new byte[8]; BitConverter.GetBytes(int.MaxValue / 2).CopyTo(i32, 0); BitConverter.GetBytes(int.MinValue / 4).CopyTo(i32, 4);
+    var m2 = SystemAudio.ToMono(i32, 8, 2, 32, SystemAudio.SampleKind.Pcm);
+    Check(m2.Length == 1 && Near(m2[0], 0.125f), "Omzetten: 32-bit geheel getal (niet als float gelezen)");
+    var one = BitConverter.GetBytes(1065353216);   // zelfde bits als 1.0f
+    Check(Near(SystemAudio.ToMono(one, 4, 1, 32, SystemAudio.SampleKind.Pcm)[0], 1065353216 / 2147483648f), "Omzetten: bitpatroon van 1.0f als geheel getal blijft ~0,496");
+    var i16 = new byte[4]; BitConverter.GetBytes((short)16384).CopyTo(i16, 0); BitConverter.GetBytes((short)-8192).CopyTo(i16, 2);
+    Check(Near(SystemAudio.ToMono(i16, 4, 2, 16, SystemAudio.SampleKind.Pcm)[0], 0.125f), "Omzetten: 16-bit PCM");
+    var i24 = new byte[] { 0x00, 0x00, 0x40, 0x00, 0x00, 0xE0 };   // 0,5 en -0,25
+    Check(Near(SystemAudio.ToMono(i24, 6, 2, 24, SystemAudio.SampleKind.Pcm)[0], 0.125f), "Omzetten: 24-bit PCM");
+    Check(SystemAudio.ToMono(f32, 7, 2, 32, SystemAudio.SampleKind.Float).Length == 0, "Omzetten: onvolledig frame genegeerd");
+    Check(SystemAudio.ToMono(f32, 8, 2, 32, SystemAudio.SampleKind.Unsupported).Length == 0, "Omzetten: niet-ondersteund formaat geeft niets");
 }
 
 Console.WriteLine(fails == 0 ? "\nALLES OK" : $"\n{fails} FOUT(EN)");

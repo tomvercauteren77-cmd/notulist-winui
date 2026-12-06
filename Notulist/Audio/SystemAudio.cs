@@ -20,6 +20,7 @@ public sealed class SystemAudio : IDisposable
         public required string Id;
         public required string Name;
         public required WaveFormat Format;
+        public required SampleKind Kind;
         public readonly List<float> Input = new();   // mono, nog op de bronfrequentie
         public double Pos;
         public readonly Queue<float> Ring = new();   // 16 kHz mono, klaar om te mengen
@@ -36,6 +37,32 @@ public sealed class SystemAudio : IDisposable
 
     Timer? _rescan;
     volatile bool _stopped;
+    int _scanning;                          // 1 = AddNew loopt (een trage Bluetooth-headset kan langer dan 3 s duren)
+
+    public enum SampleKind { Unsupported, Pcm, Float }
+
+    static readonly Guid SubtypePcm = new("00000001-0000-0010-8000-00aa00389b71");     // KSDATAFORMAT_SUBTYPE_PCM
+    static readonly Guid SubtypeFloat = new("00000003-0000-0010-8000-00aa00389b71");   // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+
+    /// <summary>Hoe de monsters gecodeerd zijn. Bij WAVE_FORMAT_EXTENSIBLE beslist het subformaat, niet het aantal bits:
+    /// 32 bit kan zowel float als geheel getal zijn.</summary>
+    public static SampleKind KindOf(WaveFormat f)
+    {
+        var kind = f.Encoding switch
+        {
+            WaveFormatEncoding.IeeeFloat => SampleKind.Float,
+            WaveFormatEncoding.Pcm => SampleKind.Pcm,
+            WaveFormatEncoding.Extensible when f is WaveFormatExtensible x =>
+                x.SubFormat == SubtypeFloat ? SampleKind.Float : x.SubFormat == SubtypePcm ? SampleKind.Pcm : SampleKind.Unsupported,
+            _ => SampleKind.Unsupported,
+        };
+        return kind switch
+        {
+            SampleKind.Float when f.BitsPerSample == 32 => SampleKind.Float,
+            SampleKind.Pcm when f.BitsPerSample is 16 or 24 or 32 => SampleKind.Pcm,
+            _ => SampleKind.Unsupported,
+        };
+    }
 
     /// <summary>Start de opvang op elk actief afspeelapparaat; geeft het aantal gelukte apparaten terug.
     /// Daarna wordt elke 3 s gekeken naar nieuwe apparaten (bv. een headset die pas bij het gesprek
@@ -51,6 +78,15 @@ public sealed class SystemAudio : IDisposable
     void AddNew()
     {
         if (_stopped) return;
+        // System.Threading.Timer kan zichzelf overlappen: dan zouden twee rondes hetzelfde apparaat toevoegen
+        // (computergeluid dubbel gemengd).
+        if (Interlocked.Exchange(ref _scanning, 1) == 1) return;
+        try { AddNewOnce(); }
+        finally { Volatile.Write(ref _scanning, 0); }
+    }
+
+    void AddNewOnce()
+    {
         using var en = new MMDeviceEnumerator();
         foreach (var dev in en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
         {
@@ -59,7 +95,14 @@ public sealed class SystemAudio : IDisposable
             try
             {
                 var cap = new WasapiLoopbackCapture(dev);
-                var src = new Source { Capture = cap, Id = id, Name = name, Format = cap.WaveFormat };
+                var kind = KindOf(cap.WaveFormat);
+                if (kind == SampleKind.Unsupported)
+                {
+                    cap.Dispose();
+                    Log.Write($"computergeluid: {name} overgeslagen: formaat niet ondersteund ({cap.WaveFormat})");
+                    continue;
+                }
+                var src = new Source { Capture = cap, Id = id, Name = name, Format = cap.WaveFormat, Kind = kind };
                 cap.DataAvailable += (_, e) => OnData(src, e.Buffer, e.BytesRecorded);
                 cap.RecordingStopped += (_, e) =>
                 {
@@ -73,6 +116,7 @@ public sealed class SystemAudio : IDisposable
                 lock (_lock)
                 {
                     if (_stopped) { cap.Dispose(); return; }
+                    if (_sources.Any(s => s.Id == id)) { cap.Dispose(); continue; }   // intussen al toegevoegd
                     _sources.Add(src);
                 }
                 Log.Write($"computergeluid: {name} ({src.Format.SampleRate} Hz, {src.Format.Channels} kan., " +
@@ -85,29 +129,40 @@ public sealed class SystemAudio : IDisposable
         }
     }
 
+    /// <summary>Eén monster omzetten naar -1..1.</summary>
+    public static float Sample(byte[] buf, int o, int bps, SampleKind kind) =>
+        kind == SampleKind.Float ? BitConverter.ToSingle(buf, o)
+        : bps == 2 ? BitConverter.ToInt16(buf, o) / 32768f
+        : bps == 3 ? ((buf[o] << 8 | buf[o + 1] << 16 | buf[o + 2] << 24) >> 8) / 8388608f
+        : bps == 4 ? BitConverter.ToInt32(buf, o) / 2147483648f : 0;
+
+    /// <summary>Pakket omzetten naar mono (-1..1). Alleen volledige frames; de rest wordt genegeerd.</summary>
+    public static float[] ToMono(byte[] buf, int n, int channels, int bitsPerSample, SampleKind kind)
+    {
+        int ch = Math.Max(1, channels);
+        int bps = bitsPerSample / 8;
+        if (bps <= 0 || kind == SampleKind.Unsupported) return [];
+        int frames = Math.Min(n, buf.Length) / (bps * ch);
+        var mono = new float[frames];
+        for (int i = 0; i < frames; i++)
+        {
+            float sum = 0;
+            for (int c = 0; c < ch; c++) sum += Sample(buf, (i * ch + c) * bps, bps, kind);
+            mono[i] = sum / ch;
+        }
+        return mono;
+    }
+
     void OnData(Source s, byte[] buf, int n)
     {
         var f = s.Format;
-        int ch = Math.Max(1, (int)f.Channels);
-        int bps = f.BitsPerSample / 8;
-        bool isFloat = f.Encoding == WaveFormatEncoding.IeeeFloat ||
-                       (f.Encoding == WaveFormatEncoding.Extensible && f.BitsPerSample == 32);
-        int frames = n / (bps * ch);
+        var mono = ToMono(buf, n, f.Channels, f.BitsPerSample, s.Kind);
+        int frames = mono.Length;
         double sq = 0;
         lock (_lock)
         {
-            for (int i = 0; i < frames; i++)
+            foreach (var m in mono)
             {
-                float sum = 0;
-                for (int c = 0; c < ch; c++)
-                {
-                    int o = (i * ch + c) * bps;
-                    sum += isFloat ? BitConverter.ToSingle(buf, o)
-                         : bps == 2 ? BitConverter.ToInt16(buf, o) / 32768f
-                         : bps == 3 ? ((buf[o] << 8 | buf[o + 1] << 16 | buf[o + 2] << 24) >> 8) / 8388608f
-                         : bps == 4 ? BitConverter.ToInt32(buf, o) / 2147483648f : 0;
-                }
-                var m = sum / ch;
                 s.Input.Add(m);
                 sq += m * m;
             }

@@ -91,7 +91,13 @@ public sealed class Recorder
         _run = true;
         _thread = new Thread(Loop) { IsBackground = true, Name = "opname" };
         _thread.Start();
-        _opened.Wait(3000);
+        // Een Bluetooth- of USB-microfoon kan traag openen. Lukt het niet binnen de tijd, dan een duidelijke fout
+        // in plaats van te doen alsof de opname loopt (de opnamethread ruimt zelf op zodra _run onwaar is).
+        if (!_opened.Wait(TimeSpan.FromSeconds(10)))
+        {
+            _run = false;
+            throw new TimeoutException("De microfoon reageerde niet binnen 10 seconden.");
+        }
         if (_error != null) throw new InvalidOperationException(_error);
     }
 
@@ -112,6 +118,7 @@ public sealed class Recorder
         IntPtr h = IntPtr.Zero;
         var hdrs = new List<IntPtr>();
         var bufs = new List<IntPtr>();
+        var prepared = new List<IntPtr>();
         try
         {
             Check(waveInOpen(out h, _device, ref fmt, IntPtr.Zero, IntPtr.Zero, 0), "Microfoon openen");
@@ -123,6 +130,7 @@ public sealed class Recorder
                 bufs.Add(buf);
                 hdrs.Add(hdr);
                 Check(waveInPrepareHeader(h, hdr, hdrSize), "Buffer voorbereiden");
+                prepared.Add(hdr);
                 Check(waveInAddBuffer(h, hdr, hdrSize), "Buffer toevoegen");
             }
             Check(waveInStart(h), "Opname starten");
@@ -130,9 +138,8 @@ public sealed class Recorder
         catch (Exception e)
         {
             _error = e.Message;
+            Cleanup(h, prepared, hdrs, bufs, hdrSize);
             _opened.Set();
-            if (h != IntPtr.Zero) waveInClose(h);
-            Free(hdrs, bufs);
             return;
         }
         _opened.Set();
@@ -160,11 +167,42 @@ public sealed class Recorder
         }
         finally
         {
-            waveInReset(h);
-            foreach (var hdr in hdrs) waveInUnprepareHeader(h, hdr, hdrSize);
-            waveInClose(h);
-            Free(hdrs, bufs);
+            Cleanup(h, prepared, hdrs, bufs, hdrSize);
         }
+    }
+
+    /// <summary>
+    /// Apparaat stoppen en sluiten, en pas dan het geheugen vrijgeven. waveInReset geeft alle buffers in de wachtrij
+    /// terug; een buffer die Windows na het unprepare nog vasthoudt (of een apparaat dat niet sluit), wordt bewust
+    /// niet vrijgegeven: een klein lek is beter dan geheugen dat het stuurprogramma nog kan beschrijven.
+    /// </summary>
+    static void Cleanup(IntPtr h, List<IntPtr> prepared, List<IntPtr> hdrs, List<IntPtr> bufs, uint hdrSize)
+    {
+        if (h == IntPtr.Zero)
+        {
+            Free(hdrs, bufs);
+            return;
+        }
+        waveInReset(h);
+        var held = new HashSet<IntPtr>();
+        foreach (var hdr in prepared)
+        {
+            var res = waveInUnprepareHeader(h, hdr, hdrSize);
+            if (res != 0) { held.Add(hdr); Log.Write($"microfoon: buffer niet vrijgegeven (fout {res})"); }
+        }
+        var closed = waveInClose(h);
+        if (closed != 0)
+        {
+            Log.Write($"microfoon: sluiten mislukt (fout {closed}); buffers blijven gereserveerd");
+            return;
+        }
+        for (int i = 0; i < hdrs.Count; i++)
+        {
+            if (held.Contains(hdrs[i])) continue;
+            Marshal.FreeHGlobal(hdrs[i]);
+            if (i < bufs.Count) Marshal.FreeHGlobal(bufs[i]);
+        }
+        for (int i = hdrs.Count; i < bufs.Count; i++) Marshal.FreeHGlobal(bufs[i]);
     }
 
     static void Free(List<IntPtr> hdrs, List<IntPtr> bufs)
