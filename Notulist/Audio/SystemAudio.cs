@@ -92,39 +92,51 @@ public sealed class SystemAudio : IDisposable
         {
             string id = dev.ID, name = dev.FriendlyName;
             lock (_lock) if (_stopped || _sources.Any(s => s.Id == id)) continue;
+            WasapiLoopbackCapture? cap = null;
+            bool added = false;
             try
             {
-                var cap = new WasapiLoopbackCapture(dev);
+                cap = new WasapiLoopbackCapture(dev);
                 var kind = KindOf(cap.WaveFormat);
                 if (kind == SampleKind.Unsupported)
                 {
-                    cap.Dispose();
                     Log.Write($"computergeluid: {name} overgeslagen: formaat niet ondersteund ({cap.WaveFormat})");
-                    continue;
+                    continue;                                   // finally geeft cap vrij
                 }
-                var src = new Source { Capture = cap, Id = id, Name = name, Format = cap.WaveFormat, Kind = kind };
-                cap.DataAvailable += (_, e) => OnData(src, e.Buffer, e.BytesRecorded);
-                cap.RecordingStopped += (_, e) =>
+                var c = cap;
+                var src = new Source { Capture = c, Id = id, Name = name, Format = c.WaveFormat, Kind = kind };
+                c.DataAvailable += (_, e) => OnData(src, e.Buffer, e.BytesRecorded);
+                c.RecordingStopped += (_, e) =>
                 {
                     // apparaat weg (bv. headset uit): loslaten, zodat het bij een nieuwe verbinding terugkomt
                     if (e.Exception == null || _stopped) return;
                     Log.Write($"computergeluid {src.Name} gestopt: {e.Exception.Message}");
                     lock (_lock) _sources.Remove(src);
-                    ThreadPool.QueueUserWorkItem(_ => { try { cap.Dispose(); } catch { } });
+                    ThreadPool.QueueUserWorkItem(_ => { try { c.Dispose(); } catch { } });
                 };
-                cap.StartRecording();
+                c.StartRecording();
+                bool stopped;
                 lock (_lock)
                 {
-                    if (_stopped) { cap.Dispose(); return; }
-                    if (_sources.Any(s => s.Id == id)) { cap.Dispose(); continue; }   // intussen al toegevoegd
-                    _sources.Add(src);
+                    // Vrijgeven gebeurt buiten het slot (finally): Dispose wacht op de opnamethread, en die heeft in
+                    // OnData hetzelfde slot nodig.
+                    stopped = _stopped;
+                    if (!stopped && !_sources.Any(s => s.Id == id)) { _sources.Add(src); added = true; }
                 }
+                if (stopped) return;
+                if (!added) continue;                       // intussen al toegevoegd
                 Log.Write($"computergeluid: {name} ({src.Format.SampleRate} Hz, {src.Format.Channels} kan., " +
                           $"{src.Format.BitsPerSample} bit, {src.Format.Encoding})");
             }
             catch (Exception ex)
             {
                 Log.Write($"computergeluid: {name} overgeslagen: {ex.Message}");
+            }
+            finally
+            {
+                // niet toegevoegd (fout bij starten, formaat niet ondersteund, dubbel of gestopt): vrijgeven
+                if (!added && cap is not null)
+                    try { cap.Dispose(); } catch (Exception ex) { Log.Write($"computergeluid: {name} vrijgeven: {ex.Message}"); }
             }
         }
     }

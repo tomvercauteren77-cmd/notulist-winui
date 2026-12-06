@@ -64,6 +64,15 @@ aanwezig heft het ook op.
   `WAVE_FORMAT_EXTENSIBLE` (niet uit "32 bit"); onbekende formaten worden overgeslagen met een logregel
   (`SystemAudio.KindOf`/`ToMono`, getest in CoreTest 11). De zoektimer voor nieuwe apparaten overlapt zichzelf niet meer,
   zodat een traag apparaat niet dubbel gemengd wordt.
+- **2.8.3** (tweede review): weigert Windows een microfoonbuffer terug te nemen (`waveInAddBuffer`, bv. microfoon
+  losgekoppeld), dan stopt de opnamethread met een logregel (`Recorder.Failure`). Vroeger bleef die buffer "klaar" en werd
+  dezelfde audio telkens opnieuw doorgegeven, zodat de bewaking (3 s geen audio → opnieuw starten) niet reageerde. Na een
+  time-out bij het openen wacht `Start()` nog tot 2 s op de opnamethread. Computergeluid: een opname die niet start of niet
+  wordt toegevoegd, wordt altijd vrijgegeven, en buiten het slot (`Dispose` wacht op de opnamethread, die in `OnData` het
+  slot nodig heeft).
+- **CI** (`.github/workflows/ci.yml`): bij elke push naar `main` en elke pull request bouwt een Windows-runner de app met
+  `installer\build.ps1` en draait CoreTest met `NOTULIST_NO_HARDWARE=1` (microfoon-, afspeel- en computergeluidtests
+  overgeslagen; die draai je lokaal).
 
 ## Nieuw in 2.5
 

@@ -1,0 +1,45 @@
+# Bouwen en kerntest op Windows bij elke push en pull request.
+# Tests met een echte microfoon of afspeelapparaten worden overgeslagen (NOTULIST_NO_HARDWARE=1):
+# die draai je lokaal met CoreTest (zie README).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: App bouwen en verpakken (zoals installer\build.ps1)
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File installer\build.ps1
+
+      - name: Kerntest zonder geluidsapparaten
+        shell: pwsh
+        env:
+          NOTULIST_FAKE: "1"
+          NOTULIST_NO_HARDWARE: "1"
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP "nt"
+          New-Item -ItemType Directory -Force $t | Out-Null
+          $env:NOTULIST_CONFIG = Join-Path $t "config.json"
+          $env:NOTULIST_DATA = Join-Path $t "data"
+          dotnet run --project CoreTest -c Release -- "$t"
+          if ($LASTEXITCODE -ne 0) { throw "CoreTest: $LASTEXITCODE fout(en)" }

@@ -63,13 +63,21 @@ public sealed class Recorder
         return outl;
     }
 
+    static string ErrorText(int res)
+    {
+        var sb = new StringBuilder(256);
+        waveInGetErrorTextW(res, sb, 256);
+        return sb.Length > 0 ? sb.ToString() : "fout " + res;
+    }
+
     static void Check(int res, string what)
     {
         if (res == 0) return;
-        var sb = new StringBuilder(256);
-        waveInGetErrorTextW(res, sb, 256);
-        throw new InvalidOperationException($"{what}: {(sb.Length > 0 ? sb.ToString() : res.ToString())}");
+        throw new InvalidOperationException($"{what}: {ErrorText(res)}");
     }
+
+    /// <summary>Gezet als de opname onderweg stopte door een fout van het apparaat (anders null).</summary>
+    public string? Failure { get; private set; }
 
     readonly uint _device;
     readonly Action<byte[]> _onData;
@@ -96,6 +104,9 @@ public sealed class Recorder
         if (!_opened.Wait(TimeSpan.FromSeconds(10)))
         {
             _run = false;
+            // nog even de opnamethread laten opruimen, zodat een nieuwe poging het apparaat niet tegelijk opent
+            if (!_thread.Join(TimeSpan.FromSeconds(2)))
+                Log.Write("microfoon: opnamethread hangt nog na de time-out (stuurprogramma reageert niet)");
             throw new TimeoutException("De microfoon reageerde niet binnen 10 seconden.");
         }
         if (_error != null) throw new InvalidOperationException(_error);
@@ -154,7 +165,21 @@ public sealed class Recorder
                 {
                     var data = new byte[w.dwBytesRecorded];
                     Marshal.Copy(w.lpData, data, 0, data.Length);
-                    waveInAddBuffer(h, hdr, hdrSize);
+                    var res = waveInAddBuffer(h, hdr, hdrSize);
+                    if (res != 0)
+                    {
+                        // Buffer niet terug in de wachtrij (bv. microfoon losgekoppeld). Zonder deze controle blijft
+                        // hij als "klaar" gemarkeerd en zou dezelfde audio telkens opnieuw doorgegeven worden.
+                        // Stoppen: de bewaking ziet dan geen audio meer en start de opname opnieuw.
+                        Failure = $"Buffer terugzetten mislukt: {ErrorText(res)}";
+                        Log.Write("microfoon: " + Failure + "; opname gestopt");
+                        if (data.Length > 0)
+                        {
+                            try { _onData(data); }
+                            catch (Exception e) { Log.Write("opname: " + e.Message); }
+                        }
+                        break;
+                    }
                     idx = (idx + 1) % _nBuffers;
                     if (data.Length > 0)
                     {

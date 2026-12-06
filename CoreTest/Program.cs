@@ -24,6 +24,13 @@ void Check(bool ok, string what)
     Console.WriteLine((ok ? "OK   " : "FOUT ") + what);
     if (!ok) fails++;
 }
+// NOTULIST_NO_HARDWARE=1 (CI, server zonder geluidskaart): tests met een echte microfoon of afspeelapparaten overslaan
+bool hardware = Environment.GetEnvironmentVariable("NOTULIST_NO_HARDWARE") != "1";
+bool Hardware(string what)
+{
+    if (!hardware) Console.WriteLine("OVER " + what + " (geen geluidsapparaten: NOTULIST_NO_HARDWARE=1)");
+    return hardware;
+}
 
 // 1. tekstfuncties
 Check(Util.FmtT(75) == "01:15" && Util.FmtT(3725) == "1:02:05", "FmtT");
@@ -83,7 +90,7 @@ Check(Util.ReadWavPcm(wav).SequenceEqual(pcm), "WAV heen en terug");
 Check(Util.Rms(Util.Normalize(pcm)) > Util.Rms(pcm) * 3, "Normalize versterkt stille opname");
 Check(Recorder.ListDevices().Count >= 1, "Microfoons: " + string.Join(", ", Recorder.ListDevices().Select(d => d.Name)));
 // 3a. echte microfoon: twee keer kort starten en stoppen (opruimen moet het apparaat vrijgeven)
-for (int round = 1; round <= 2; round++)
+for (int round = 1; round <= 2 && Hardware($"Microfoon opnemen, ronde {round}"); round++)
 {
     long got = 0;
     var rec = new Recorder(Recorder.WaveMapper, d => Interlocked.Add(ref got, d.Length));
@@ -105,6 +112,7 @@ for (int round = 1; round <= 2; round++)
 }
 
 // 3b. Computergeluid: een toon van 440 Hz afspelen en terugvinden in de mix (microfoon = stilte)
+if (Hardware("Computergeluid opvangen en mengen"))
 using (var sys = new SystemAudio())
 {
     var n = sys.Start();
@@ -239,12 +247,13 @@ Config.Set("network_wait_seconds", 20);
     await Task.Delay(1200);
     Check(r.Busy && r.Snapshot().NetDown != null, "Eindverwerking wacht op het netwerk: " + r.Snapshot().Final.Progress);
     Gemini.FakeOffline = false;
-    for (int i = 0; i < 300 && r.Busy; i++) await Task.Delay(100);
+    for (int i = 0; i < 600 && r.Busy; i++) await Task.Delay(100);     // tot 60 s (trage CI-machine)
     var tr = r.TranscriptMarkdown();
     Check(r.Snapshot().Final.Status == "klaar" && !tr.Contains("live-tekst") && r.Outputs.ContainsKey("samenvatting"),
           $"Eindverwerking na netwerkherstel: {r.Snapshot().Final.Status}");
     Check(!Meeting.FindUnfinished().Any(u => u.Dir == m.Dir), "Na het verwerken niet meer als onafgerond gemeld");
     // player: kort afspelen en stoppen
+    if (Hardware("Afspelen en stoppen"))
     try
     {
         using var pl = new Player();
