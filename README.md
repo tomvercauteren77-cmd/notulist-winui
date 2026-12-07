@@ -3,7 +3,8 @@
 Windows-app (C#, WinUI 3) die een vergadering opneemt, in een ruimte of online, en er met Google Gemini een
 transcriptie met sprekernamen van maakt, en daarna een samenvatting of verslag (Gemini of Claude) als Word-document.
 De gebruikershandleiding staat in `Notulist\Assets\Help.md` (in de app: Help of F1); installatie en API-sleutels in
-`installer\LEESMIJ.txt`.
+`installer\LEESMIJ.txt`. Waarom de transcriptie alleen met Gemini gebeurt en OpenAI (ChatGPT) geen kandidaat is:
+[`docs/keuze-ai.md`](docs/keuze-ai.md).
 
 ## Online vergaderingen (vanaf 2.1)
 
