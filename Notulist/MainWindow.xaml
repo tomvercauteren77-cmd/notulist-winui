@@ -390,8 +390,10 @@
                             </StackPanel>
                             <TextBlock x:Name="ActionsHint" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
-                        <ScrollViewer Grid.Row="1" Padding="16,8">
-                            <StackPanel x:Name="ActionsPanel" Spacing="6" />
+                        <!-- Geen Padding op deze ScrollViewer: met Padding geeft het weghalen van een rij een layoutlus
+                             (LayoutCycleException) en kan Notulist vastlopen. Marge op de inhoud doet hetzelfde. -->
+                        <ScrollViewer Grid.Row="1">
+                            <StackPanel x:Name="ActionsPanel" Spacing="6" Margin="16,8" />
                         </ScrollViewer>
                     </Grid>
                 </TabViewItem>

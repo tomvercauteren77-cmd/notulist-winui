@@ -56,5 +56,5 @@ Vink *Ook computergeluid (online vergadering)* aan en speel geluid af (een YouTu
 ## Na afloop
 
 - Zoek in het logboek naar `ONVERWACHTE FOUT`, `sluiten mislukt`, `buffer niet vrijgegeven` en `hangt nog`: die mogen
-  er niet in staan (behalve een `LayoutCycleException`, zie README 2.8.1).
+  er niet in staan.
 - Noteer de versie, datum, apparaten en wat er misliep in het issue of de release notes.

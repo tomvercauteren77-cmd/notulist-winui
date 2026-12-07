@@ -1701,8 +1701,7 @@ public sealed partial class MainWindow : Window
         Put(icon, 0);
         ToolTipService.SetToolTip(icon, a.Soort == "beslissing" ? "Beslissing" : "Actie");
         var wat = new StackPanel { Spacing = 2 };
-        var watBox = new TextBox { Text = a.Wat, TextWrapping = TextWrapping.Wrap, AcceptsReturn = false, PlaceholderText = a.Soort == "beslissing" ? "Wat werd beslist" : "Wat moet er gebeuren" };
-        watBox.TextChanged += (_, _) => { a.Wat = watBox.Text; ActionEdited(a); };
+        var watBox = new TextBox { Text = a.Wat, TextWrapping = TextWrapping.Wrap, AcceptsReturn = false, PlaceholderText = a.Soort == "beslissing" ? "Wat werd beslist" : "Wat moet er gebeuren" };        watBox.TextChanged += (_, _) => { a.Wat = watBox.Text; ActionEdited(a); };
         wat.Children.Add(watBox);
         var info = new List<string>();
         if (a.Overgenomen) info.Add($"van vorige keer: {a.Bron}{(a.Sinds != "" ? " (" + a.Sinds + ")" : "")}");
@@ -1746,7 +1745,7 @@ public sealed partial class MainWindow : Window
             _actionsDirty = true;
             SaveActionsNow();
             del.IsEnabled = false;
-            RemoveActionRowLater(g);                     // niet de knop weghalen binnen zijn eigen klik
+            RemoveActionRowLater(g);                    // niet de knop weghalen binnen zijn eigen klik
         };
         Put(del, 5);
         foreach (var tb in g.Children.OfType<TextBox>()) tb.LostFocus += (_, _) => SaveActionsNow();
@@ -1758,9 +1757,8 @@ public sealed partial class MainWindow : Window
     /// <summary>
     /// Eén rij weghalen ná de lopende klik (focus eerst naar een vaste knop), niet de hele tabel herbouwen binnen de
     /// klik van een knop die zelf in die tabel staat.
-    /// Let op: in WinUI 2.6.5 (Windows 26300) geeft het eerste weghalen van een rij nadat er ergens een keuzelijst open
-    /// is geweest één LayoutCycleException, wat de rij ook bevat. App.UnhandledException vangt die op; de layout
-    /// herstelt zich bij de volgende doorgang. Vroeger sloot Notulist daardoor af.
+    /// Let op: de ScrollViewer rond ActionsPanel mag geen Padding hebben (zie MainWindow.xaml). Daarmee gaf het eerste
+    /// weghalen van een rij een LayoutCycleException; vóór 2.8.1 sloot Notulist daardoor af, tot 2.8.4 kon het vastlopen.
     /// </summary>
     void RemoveActionRowLater(Grid row)
     {

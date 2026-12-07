@@ -75,6 +75,11 @@ aanwezig heft het ook op.
   overgeslagen; die draai je lokaal). Echte microfoons, headsets, loskoppelen en meerdere afspeelapparaten test je met
   de hand volgens [`docs/hardwaretests.md`](docs/hardwaretests.md), vóór een release.
 - `Recorder` is eenmalig: één `Start` per object (een tweede geeft een fout); maak voor elke opname een nieuwe.
+- **2.8.5 Vastlopen bij acties weghalen**: de echte oorzaak van de `LayoutCycleException` uit 2.8.1 was de `Padding` op de
+  `ScrollViewer` rond `ActionsPanel` (de conclusie "ScrollViewer uitgesloten" hierboven klopte niet). Het eerste weghalen
+  van een rij gaf een layoutlus, ook zonder keuzelijst; met twee acties kon Notulist daarna vastlopen. Nu een marge op de
+  `StackPanel` in plaats van padding op de `ScrollViewer`: geen layoutlus meer (UI-test: telkens twee acties toevoegen en de
+  eerste of laatste weghalen, drie rondes). Een `LayoutCycleException` wordt nu ook gemeld in de statusbalk.
 
 ## Nieuw in 2.5
 

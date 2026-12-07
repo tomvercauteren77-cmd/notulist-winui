@@ -16,8 +16,7 @@ public partial class App : Application
         {
             Log.Crash("interface", e.Exception, e.Message);
             e.Handled = true;
-            // Een layoutlus herstelt zich bij de volgende doorgang (zie MainWindow.RemoveActionRowLater): wel loggen, niet melden.
-            if (e.Exception is not Microsoft.UI.Xaml.LayoutCycleException) _window?.ShowError();
+            _window?.ShowError();
         };
         // Fout buiten de interface (achtergrondthread): kan niet meer tegengehouden worden, wel gelogd.
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
