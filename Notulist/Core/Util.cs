@@ -82,6 +82,14 @@ public static partial class Util
         File.Move(tmp, path, true);
     }
 
+    /// <summary>Zoals WriteAtomic voor tekst: een half geschreven bestand (schijf vol, crash) staat nooit onder de echte naam.</summary>
+    public static void WriteAtomic(string path, byte[] data)
+    {
+        var tmp = path + ".tmp";
+        File.WriteAllBytes(tmp, data);
+        File.Move(tmp, path, true);
+    }
+
     public static string Slug(string s, int max = 60)
     {
         var x = Regex.Replace(s, @"[^\w\- ]+", "").Trim();

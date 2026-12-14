@@ -37,6 +37,7 @@ public sealed partial class MainWindow : Window
     Recorder? _recorder;
     SystemAudio? _system;
     Chunker? _chunker;
+    bool _diskWarned;          // melding "audio niet op schijf" staat in beeld
     bool _recording, _paused, _stopped, _loading = true, _closing;
     int _failed, _seenVersion = -1, _ticks, _pulse;
     readonly Dictionary<string, (string Name, string Text)> _docs = new();
@@ -1354,6 +1355,8 @@ public sealed partial class MainWindow : Window
         var m = _meeting;
         if (m is null) return;
         if (++_ticks % 7 == 0) SaveNotes();          // notities ongeveer elke 2 s bewaren
+        // audio die niet op schijf kon: ongeveer elke 10 s opnieuw proberen (ook als er geen nieuwe stukken komen)
+        if (_ticks % 33 == 0) m.SaveUnsaved();
         var snap = m.Snapshot();
         if (snap.Version == _seenVersion) return;
         _seenVersion = snap.Version;
@@ -1385,6 +1388,21 @@ public sealed partial class MainWindow : Window
             SetStatus("✓ Klaar");
         }
         if (f.Status is "klaar" or "fout") ShowOutputs();
+        if (snap.DiskError is string de && snap.Unsaved > 0)
+        {
+            // gaat voor alles: zonder ingreep gaat deze audio verloren bij het afsluiten
+            SetFinal($"⚠ Audio kan niet bewaard worden ({de}): {snap.Unsaved} stuk(ken) wachten in het geheugen en worden " +
+                     "vanzelf opnieuw weggeschreven. Maak ruimte vrij of controleer de map van de vergadering.");
+            SetStatus("⚠ Audio niet op schijf");
+            _diskWarned = true;
+        }
+        else if (_diskWarned)
+        {
+            _diskWarned = false;
+            SetFinal("✓ Alle audio staat weer op schijf");
+            if (_recording) SetStatus(_paused ? "⏸ Gepauzeerd: wat nu gezegd wordt, komt niet in de opname" : RecStatus);
+        }
+        else if (f.Status is "klaar" or "fout") { }
         else if (snap.NetDown is DateTime nd && snap.Pending > 0)
             SetFinal($"⚠ Geen verbinding met Gemini (sinds {nd:HH:mm}): {snap.Pending} stuk(ken) wachten en worden vanzelf opnieuw verstuurd. " +
                      "De opname loopt gewoon door.");
@@ -1834,8 +1852,21 @@ public sealed partial class MainWindow : Window
             if (!await Ask("Notulist", "De opname loopt nog. Toch afsluiten?", "Afsluiten", "Annuleren")) return;
         }
         _closing = true;
+        _paused = true;
         _recorder?.Stop();
+        _recorder = null;
         StopSystemAudio();
+        // het lopende stuk (tot 30 s) staat nog alleen in het geheugen: wegschrijven, zodat herstel het terugvindt
+        try { _chunker?.Flush(); }
+        catch (Exception e) { Log.Write("afsluiten: laatste audio bewaren: " + e.Message); }
+        if ((_meeting?.SaveUnsaved() ?? 0) > 0)
+        {
+            args.Cancel = true;
+            while (_meeting!.SaveUnsaved() is > 0 and var n &&
+                   await Ask("Notulist", $"{n} stuk(ken) audio staan nog niet op schijf ({_meeting.Snapshot().DiskError}).\n\n" +
+                                         "Maak ruimte vrij of controleer de map en probeer opnieuw. Afsluiten gooit deze audio weg.",
+                             "Opnieuw proberen", "Toch afsluiten")) { }
+        }
         SaveNotes();
         SaveActionsNow();
         _player.Dispose();

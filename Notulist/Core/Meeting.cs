@@ -23,7 +23,10 @@ public class Chunk
 public record FinalState(string Status, string Progress, string? Error);   // idle | bezig | klaar | fout
 
 /// <param name="NetDown">sinds wanneer Gemini onbereikbaar is (stukken wachten), of null</param>
-public record Snapshot(int Version, List<Chunk> Chunks, FinalState Final, int Pending, DateTime? NetDown, int ActionsVersion);
+/// <param name="DiskError">waarom opgenomen audio niet op schijf raakt (die wacht in het geheugen), of null</param>
+/// <param name="Unsaved">aantal stukken audio dat nog niet op schijf staat</param>
+public record Snapshot(int Version, List<Chunk> Chunks, FinalState Final, int Pending, DateTime? NetDown, int ActionsVersion,
+                       string? DiskError = null, int Unsaved = 0);
 
 /// <summary>
 /// Eén vergadering: live stukken, eindtranscriptie, samenvatting/verslag, acties. Alles in één map, en alles wat nodig
@@ -60,6 +63,11 @@ public class Meeting
     int _version, _actionsVersion;
     DateTime? _netDown;
     FinalState _final = new("idle", "", null);
+    // stukken audio die (nog) niet op schijf konden: blijven in het geheugen tot het wel lukt
+    readonly object _diskLock = new();
+    readonly List<(int Seq, double Start, byte[] Pcm, bool Silent, string? Tags)> _unsaved = new();
+    string? _diskError;
+    int _unsavedN;            // = _unsaved.Count, maar leesbaar onder _lock
 
     Meeting() { }
 
@@ -210,12 +218,63 @@ public class Meeting
         catch (Exception e) { Log.Write($"stuk #{c.Seq} bewaren: {e.Message}"); }
     }
 
+    /// <summary>
+    /// Nieuw stuk audio van de Chunker. Lukt het wegschrijven niet (schijf vol, map onbereikbaar, bestand vergrendeld),
+    /// dan blijft het stuk in het geheugen en wordt het bij het volgende stuk, bij het afsluiten en voor de
+    /// eindverwerking opnieuw geprobeerd. De fout staat intussen in <see cref="Snapshot"/>.DiskError.
+    /// </summary>
     public void AddChunk(int seq, double start, byte[] pcm, bool silent, string? tags = null)
     {
-        File.WriteAllBytes(ChunkPath(seq), Util.WavBytes(pcm));
+        lock (_diskLock)
+        {
+            _unsaved.Add((seq, start, pcm, silent, tags));
+            SaveUnsaved();
+        }
+    }
+
+    /// <summary>Stukken die nog in het geheugen wachten op schijf zetten. Geeft terug hoeveel er nog wachten.</summary>
+    public int SaveUnsaved()
+    {
+        lock (_diskLock)
+        {
+            while (_unsaved.Count > 0)
+            {
+                var u = _unsaved[0];
+                try { StoreChunk(u.Seq, u.Start, u.Pcm, u.Silent, u.Tags); }
+                catch (Exception e)
+                {
+                    lock (_lock)
+                    {
+                        if (_diskError != e.Message) Log.Write($"FOUT stuk #{u.Seq} niet bewaard ({_unsaved.Count} in het geheugen): {e.Message}");
+                        _diskError = e.Message;
+                        _unsavedN = _unsaved.Count;
+                        _version++;
+                    }
+                    return _unsaved.Count;
+                }
+                _unsaved.RemoveAt(0);
+            }
+            lock (_lock)
+            {
+                _unsavedN = 0;
+                if (_diskError != null)
+                {
+                    Log.Write("alle audio staat weer op schijf");
+                    _diskError = null;
+                    _version++;
+                }
+            }
+            return 0;
+        }
+    }
+
+    void StoreChunk(int seq, double start, byte[] pcm, bool silent, string? tags)
+    {
+        // kanaalinfo eerst: bestaat de wav, dan is alles van dit stuk er
+        if (tags is { Length: > 0 }) Util.WriteAtomic(Path.ChangeExtension(ChunkPath(seq), ".kanaal.txt"), tags);
+        Util.WriteAtomic(ChunkPath(seq), Util.WavBytes(pcm));
         if (tags is { Length: > 0 })
         {
-            File.WriteAllText(Path.ChangeExtension(ChunkPath(seq), ".kanaal.txt"), tags);
             string P(char ch) => $"{100.0 * tags.Count(x => x == ch) / tags.Length:0}%";
             Log.Write($"stuk #{seq} kanalen: microfoon {P('m')}, computer {P('s')}, beide {P('b')}, stil {P('-')}");
         }
@@ -436,6 +495,10 @@ public class Meeting
         {
             try
             {
+                // zonder alle audio op schijf zou de eindtranscriptie stukken missen
+                if (SaveUnsaved() is > 0 and var n)
+                    throw new IOException($"{n} stuk(ken) audio staan nog niet op schijf ({_diskError}). " +
+                                          "Maak ruimte vrij of controleer de map en probeer opnieuw; de audio blijft tot dan in het geheugen.");
                 if (!File.Exists(Path.Combine(Dir, "transcriptie.md"))) await FinalTranscript();
                 if (then != null) await Document(then);
                 Progress("klaar", "Klaar");
@@ -479,12 +542,15 @@ public class Meeting
         int done = 0;
         Progress("bezig", $"Transcriptie met sprekernamen: 0/{groups.Count} delen");
         using var gate = new SemaphoreSlim(Math.Max(1, Config.Int("final_workers")));
+        Exception? setupError = null;     // sleutel/model fout: alle delen zouden zo mislukken
+        string? firstError = null;
 
         async Task<(double Start, string Text, bool Live)> Run(List<Chunk> g)
         {
             await gate.WaitAsync();
             try
             {
+                if (Volatile.Read(ref setupError) != null) return (g[0].Start, "", true);   // wordt toch niet gebruikt
                 using var ms = new MemoryStream();
                 foreach (var c in g) ms.Write(Util.ReadPcmFile(ChunkPath(c.Seq)));
                 var wav = Util.WavBytes(Util.Normalize(ms.ToArray()));
@@ -498,9 +564,18 @@ public class Meeting
                         thinking: 1024, timeoutSec: 300, maxTokens: 32000), "Transcriptie");
                     txt = Util.ApplyGlossary(Util.CleanTranscript(txt, SpeakerNames()), Glossary);
                 }
+                catch (Exception e) when (AiException.IsSetup(e))
+                {
+                    // geen live-tekst als noodoplossing: eerst de instellingen herstellen, dan opnieuw
+                    Log.Write("eindtranscriptie: instellingen fout, gestopt: " + e.Message);
+                    Interlocked.CompareExchange(ref setupError, e, null);
+                    return (g[0].Start, "", true);
+                }
                 catch (Exception e)
                 {
+                    // één deel dat niet lukt (blijvend netwerk weg, geweigerd antwoord): live-tekst voor dat deel
                     Log.Write("eindtranscriptie: deel mislukt, live-tekst gebruikt: " + e.Message);
+                    Interlocked.CompareExchange(ref firstError, e.Message, null);
                     txt = string.Join("\n", g.Where(c => c.Text != "").Select(c => c.Text));
                     live = true;
                 }
@@ -511,6 +586,14 @@ public class Meeting
         }
 
         var parts = await Task.WhenAll(groups.Select(Run));
+        // Geen transcriptie.md bij een fout in de instellingen of als geen enkel deel lukte: dan zou een samenvatting
+        // op (soms lege) live-tekst gebouwd worden, en een bestaande transcriptie.md wordt nooit opnieuw gemaakt.
+        // Zonder bestand maakt "Maak samenvatting/verslag" de transcriptie later gewoon opnieuw.
+        if (setupError is { } se)
+            throw new AiException("Eindtranscriptie niet gemaakt: " + se.Message, setup: true);
+        if (parts.Length > 0 && parts.All(x => x.Live))
+            throw new AiException($"Eindtranscriptie niet gemaakt: geen enkel deel lukte ({firstError}). " +
+                                  "De opname is bewaard; probeer later opnieuw.");
         var md = new StringBuilder($"# {Title}: transcriptie\n\n");
         md.Append($"*{Created:dd-MM-yyyy HH:mm} · deelnemers: {(Util.Names(Participants) is { Count: > 0 } p ? string.Join(", ", p) : "-")}" +
                   (voices.Count > 0 ? " · stemvoorbeelden: " + string.Join(", ", voices.Keys) : "") + "*\n\n");
@@ -521,8 +604,9 @@ public class Meeting
             md.Append($"**[{Util.FmtT(start)}]**{(live ? "  *(live-tekst)*" : "")}\n\n");
             md.Append(string.Join("\n\n", txt.Split('\n').Where(l => l.Trim() != "")) + "\n\n");
         }
-        File.WriteAllText(Path.Combine(Dir, "transcriptie.md"), md.ToString());
-        Outputs["transcriptie"] = Path.Combine(Dir, "transcriptie.md");
+        // atomair: een half geschreven transcriptie.md (crash, schijf vol) zou anders nooit opnieuw gemaakt worden
+        Util.WriteAtomic(TranscriptPath, md.ToString());
+        Outputs["transcriptie"] = TranscriptPath;
     }
 
     public string TranscriptPath => Path.Combine(Dir, "transcriptie.md");
@@ -640,7 +724,8 @@ public class Meeting
     {
         lock (_lock)
             return new Snapshot(_version, _chunks.Values.Select(c => c.Copy()).ToList(), _final,
-                                _chunks.Values.Count(c => c.Status is "wachtrij" or "bezig"), _netDown, _actionsVersion);
+                                _chunks.Values.Count(c => c.Status is "wachtrij" or "bezig"), _netDown, _actionsVersion,
+                                _diskError, _unsavedN);
     }
 
     // ------------------------------------------------------------------ bestaande vergadering openen

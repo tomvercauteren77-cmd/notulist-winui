@@ -8,14 +8,23 @@ using Anthropic.Models.Beta.Messages;
 
 namespace Notulist;
 
-public class AiException(string message, bool transient = false) : Exception(message)
+public class AiException(string message, bool transient = false, bool setup = false) : Exception(message)
 {
     /// <summary>Netwerkfout, time-out of tijdelijke serverfout (429/5xx): later opnieuw proberen heeft zin.</summary>
     public bool Transient { get; } = transient;
 
+    /// <summary>
+    /// Fout in de instellingen (geen of ongeldige sleutel, geen toegang, onbekend model): elk volgend verzoek mislukt
+    /// net zo, dus terugvallen op iets anders heeft geen zin. De gebruiker moet eerst de instellingen aanpassen.
+    /// </summary>
+    public bool Setup { get; } = setup;
+
     public static bool IsTransient(Exception e) =>
         e is AiException { Transient: true } or HttpRequestException or TaskCanceledException ||
         e.InnerException is { } i && IsTransient(i);
+
+    public static bool IsSetup(Exception e) =>
+        e is AiException { Setup: true } || e.InnerException is { } i && IsSetup(i);
 }
 
 /// <summary>Google Gemini via REST (generateContent).</summary>
@@ -25,6 +34,8 @@ public static class Gemini
     public static bool Fake => Environment.GetEnvironmentVariable("NOTULIST_FAKE") == "1";
     /// <summary>Alleen voor tests (testmodus): doen alsof Gemini onbereikbaar is.</summary>
     public static volatile bool FakeOffline;
+    /// <summary>Alleen voor tests (testmodus): doen alsof de sleutel ongeldig is.</summary>
+    public static volatile bool FakeBadKey;
 
     public static JsonObject Text(string t) => new() { ["text"] = t };
 
@@ -39,12 +50,13 @@ public static class Gemini
         {
             await Task.Delay(300, ct);
             if (FakeOffline) throw new AiException("Netwerkfout of time-out: (testmodus, offline)", true);
+            if (FakeBadKey) throw new AiException("HTTP 400: API key not valid (testmodus)", setup: true);
             if (fake != null) return fake;
             return parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
                 ? "Onbekend: (testmodus) tekst."
                 : "### Kernpunten\n- (testmodus)";
         }
-        var key = Keys.Gemini ?? throw new AiException("Geen Gemini API-sleutel. Vul hem in bij Instellingen.");
+        var key = Keys.Gemini ?? throw new AiException("Geen Gemini API-sleutel. Vul hem in bij Instellingen.", setup: true);
         bool transient = false;
         var gen = new JsonObject { ["temperature"] = temperature, ["maxOutputTokens"] = maxTokens };
         if (thinking is int tb) gen["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = tb };
@@ -82,7 +94,11 @@ public static class Gemini
                         await Task.Delay(TimeSpan.FromSeconds(3 * (attempt + 1) * (attempt + 1)), ct);
                         continue;
                     }
-                    throw new AiException(last, transient);
+                    // ongeldige sleutel (400 API_KEY_INVALID), geen toegang (401/403) of onbekend model (404)
+                    var setup = resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound ||
+                                resp.StatusCode == HttpStatusCode.BadRequest &&
+                                (txt.Contains("API_KEY_INVALID") || txt.Contains("API key not valid", StringComparison.OrdinalIgnoreCase));
+                    throw new AiException(last, transient, setup);
                 }
                 var data = JsonNode.Parse(txt)!;
                 var cand = data["candidates"]?[0]
@@ -174,7 +190,7 @@ public static class Claude
             }
             return fake;
         }
-        if (Unavailable() is string reason) throw new AiException(reason);
+        if (Unavailable() is string reason) throw new AiException(reason, setup: true);
         var client = new AnthropicClient { ApiKey = Keys.Anthropic!, MaxRetries = 4, Timeout = TimeSpan.FromMinutes(15) };
         var p = new MessageCreateParams
         {

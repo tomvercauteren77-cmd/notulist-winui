@@ -282,6 +282,54 @@ Config.Set("network_wait_seconds", 20);
     Check(o.TranscriptMarkdown() == md2 && File.Exists(Path.Combine(o.Dir, "transcriptie.vorige.md")), "Verbeterde transcriptie bewaard (vorige versie apart)");
 }
 
+// 5d2. Schijf weigert een stuk: audio blijft in het geheugen, eindverwerking wacht tot alles op schijf staat
+{
+    var m = new Meeting("Schijftest", "An", "", null, false);
+    var ch = new Chunker(m.AddChunk, 5, 10);
+    var rnd = new Random(3);
+    var sp = new byte[Util.SR * 2 * 12];
+    for (int i = 0; i < sp.Length / 2; i++) BitConverter.TryWriteBytes(sp.AsSpan(i * 2), (short)rnd.Next(-6000, 6000));
+    // een map met de naam van het tijdelijke bestand laat het wegschrijven van stuk #0 mislukken
+    var block = Path.Combine(m.Dir, "stukken", "00000.wav.tmp");
+    Directory.CreateDirectory(block);
+    for (int i = 0; i < sp.Length; i += 3200) ch.Push(sp[i..(i + 3200)]);
+    ch.Flush();
+    var s = m.Snapshot();
+    Check(s.DiskError != null && s.Unsaved == 2 && s.Chunks.Count == 0 && !File.Exists(Path.Combine(m.Dir, "stukken", "00000.wav")),
+          $"Schijf weigert: {s.Unsaved} stukken in het geheugen, fout gemeld");
+    m.Finalize("samenvatting");
+    for (int i = 0; i < 50 && m.Busy; i++) await Task.Delay(100);
+    Check(m.Snapshot().Final.Status == "fout" && m.Snapshot().Final.Error!.Contains("nog niet op schijf")
+          && !File.Exists(m.TranscriptPath), "Geen eindverwerking zolang audio niet op schijf staat");
+    Directory.Delete(block);
+    var left = m.SaveUnsaved();
+    var s2 = m.Snapshot();
+    Check(left == 0 && s2.DiskError is null && s2.Unsaved == 0 && s2.Chunks.Count == 2 && s2.Chunks[1].Seq == 1
+          && File.Exists(Path.Combine(m.Dir, "stukken", "00001.wav")), "Schijf terug: alle stukken bewaard, in volgorde");
+
+    // 5d3. eindtranscriptie: ongeldige sleutel of geen enkel deel gelukt -> geen transcriptie.md met live-tekst
+    for (int i = 0; i < 100 && m.Snapshot().Pending > 0; i++) await Task.Delay(100);
+    Gemini.FakeBadKey = true;
+    m.Finalize("samenvatting");
+    for (int i = 0; i < 100 && m.Busy; i++) await Task.Delay(100);
+    Gemini.FakeBadKey = false;
+    Check(m.Snapshot().Final.Status == "fout" && m.Snapshot().Final.Error!.Contains("API key") && !File.Exists(m.TranscriptPath),
+          "Ongeldige sleutel: eindverwerking stopt zonder live-tekst als transcriptie");
+    var wait = Config.Int("network_wait_seconds");
+    Config.Set("network_wait_seconds", 0);
+    Gemini.FakeOffline = true;
+    m.Finalize("samenvatting");
+    for (int i = 0; i < 300 && m.Busy; i++) await Task.Delay(100);
+    Gemini.FakeOffline = false;
+    Config.Set("network_wait_seconds", wait);
+    Check(m.Snapshot().Final.Status == "fout" && m.Snapshot().Final.Error!.Contains("geen enkel deel") && !File.Exists(m.TranscriptPath),
+          "Geen enkel deel gelukt: geen transcriptie.md");
+    m.Finalize("samenvatting");
+    for (int i = 0; i < 300 && m.Busy; i++) await Task.Delay(100);
+    Check(m.Snapshot().Final.Status == "klaar" && File.Exists(m.TranscriptPath) && !m.TranscriptMarkdown().Contains("live-tekst")
+          && !File.Exists(m.TranscriptPath + ".tmp"), "Daarna opnieuw: transcriptie wel gemaakt");
+}
+
 // 5e. Tijd per regel van de transcriptie (naluisteren)
 {
     var chunks = new List<Chunk>
