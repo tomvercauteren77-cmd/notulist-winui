@@ -88,6 +88,8 @@ aanwezig heft het ook op.
   eindtranscriptie valt niet meer terug op live-tekst bij een fout in de instellingen (`AiException.Setup`: sleutel,
   toegang, model) of als geen enkel deel lukte: dan geen `transcriptie.md`, zodat ze later opnieuw gemaakt wordt.
   `transcriptie.md` en de stukken worden atomair geschreven.
+- **2.8.7 Compacte agenda**: de agendapunten zijn even hoog als een regel in *Mijn notities* (de standaard
+  minimumhoogte van 40 px per ListView-rij is weg), zodat je meer punten tegelijk ziet.
 
 ## Nieuw in 2.5
 

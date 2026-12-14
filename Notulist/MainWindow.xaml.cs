@@ -952,7 +952,7 @@ public sealed partial class MainWindow : Window
         for (int i = 0; i < _agendaItems.Count; i++)
         {
             bool cur = i == _agendaCurrent, done = _agendaCurrent is int c && i < c;
-            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 4, 6, 4), CornerRadius = new CornerRadius(4) };
+            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 1, 6, 1), CornerRadius = new CornerRadius(4) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             if (cur) row.Background = CurrentBg;

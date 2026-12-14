@@ -312,8 +312,16 @@
                             </StackPanel>
                         </Button>
                     </Grid>
+                    <!-- Compacte rijen, even hoog als een regel in Mijn notities (standaard is een ListView-rij minstens 40 px). -->
                     <ListView x:Name="AgendaList" Grid.Row="1" SelectionMode="Single" DoubleTapped="AgendaList_DoubleTapped"
-                              IsItemClickEnabled="False" />
+                              IsItemClickEnabled="False">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="MinHeight" Value="0" />
+                                <Setter Property="Padding" Value="4,0" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                    </ListView>
                 </Grid>
                 <!-- notities -->
                 <Grid Grid.Row="1" Style="{StaticResource CardGrid}" RowSpacing="6">
