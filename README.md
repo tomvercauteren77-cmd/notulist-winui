@@ -81,6 +81,13 @@ aanwezig heft het ook op.
   van een rij gaf een layoutlus, ook zonder keuzelijst; met twee acties kon Notulist daarna vastlopen. Nu een marge op de
   `StackPanel` in plaats van padding op de `ScrollViewer`: geen layoutlus meer (UI-test: telkens twee acties toevoegen en de
   eerste of laatste weghalen, drie rondes). Een `LayoutCycleException` wordt nu ook gemeld in de statusbalk.
+- **2.8.6 Geen audio of transcriptie meer kwijt**: afsluiten tijdens de opname schrijft het lopende stuk (tot 30 s)
+  nog weg, zodat herstel het terugvindt. Lukt het wegschrijven van een stuk niet (schijf vol, map onbereikbaar), dan
+  blijft het in het geheugen (`Meeting.SaveUnsaved`), wordt het opnieuw geprobeerd en staat er een waarschuwing in beeld;
+  de eindverwerking wacht tot alles op schijf staat en afsluiten vraagt eerst om opnieuw te proberen. De
+  eindtranscriptie valt niet meer terug op live-tekst bij een fout in de instellingen (`AiException.Setup`: sleutel,
+  toegang, model) of als geen enkel deel lukte: dan geen `transcriptie.md`, zodat ze later opnieuw gemaakt wordt.
+  `transcriptie.md` en de stukken worden atomair geschreven.
 
 ## Nieuw in 2.5
 
