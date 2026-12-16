@@ -178,7 +178,86 @@ public sealed partial class MainWindow : Window
                       "Nu instellen?", "Instellingen openen", "Later"))
             await ShowSettings();
         await OfferRecovery();
+        if (await UpdateCheck()) return;      // update wordt geïnstalleerd: Notulist sluit af
         await StartupCheck();
+    }
+
+    // ------------------------------------------------------------------ updates
+    /// <summary>
+    /// Nieuwere release op GitHub? Dan vragen of die mag worden geïnstalleerd (Updater). Alleen als er niets loopt;
+    /// anders een melding in de statusregel en de vraag bij de volgende start. true = Notulist sluit af voor de update.
+    /// </summary>
+    async Task<bool> UpdateCheck()
+    {
+        if (Gemini.Fake && Environment.GetEnvironmentVariable("NOTULIST_UPDATE_FEED") is null) return false;
+        if (!Updater.CanUpdate) return false;
+        Updater.Release? r;
+        try { r = await Updater.CheckAsync(); }
+        catch (Exception e)
+        {
+            Log.Write("update zoeken mislukt: " + e.Message);
+            return false;
+        }
+        if (r is null)
+        {
+            Log.Write($"update: {Updater.Current} is de nieuwste versie");
+            return false;
+        }
+        Log.Write($"update: {r.Tag} beschikbaar (nu {Updater.Current})");
+        if (Config.Str("skip_version") == r.Tag) return false;
+        if (_recording || _meeting is not null)
+        {
+            SetStatus($"Notulist {r.Version} is beschikbaar; je krijgt de vraag bij de volgende start.");
+            return false;
+        }
+        var notes = r.Notes.Replace("\r", "").Trim();
+        if (notes.Length > 700) notes = notes[..700] + "…";
+        var d = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = $"Notulist {r.Version} is beschikbaar",
+            Content = new ScrollViewer
+            {
+                MaxHeight = 420,
+                Content = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = $"Je hebt nu versie {Updater.Current}.\n\n{notes}\n\nNu installeren? Notulist sluit even af, " +
+                           "installeert de nieuwe versie en start daarna opnieuw. Je vergaderingen, instellingen en sleutels blijven.",
+                },
+            },
+            PrimaryButtonText = "Installeren", SecondaryButtonText = "Deze versie overslaan", CloseButtonText = "Later",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        ContentDialogResult res;
+        try { res = await d.ShowAsync(); }
+        catch (Exception e)
+        {
+            Log.Write("update: vraag niet getoond: " + e.Message);
+            return false;
+        }
+        if (res == ContentDialogResult.Secondary)
+        {
+            Config.Set("skip_version", r.Tag);
+            Log.Write($"update: {r.Tag} overgeslagen");
+            return false;
+        }
+        if (res != ContentDialogResult.Primary) return false;
+        try
+        {
+            var progress = new Progress<double>(f => SetStatus($"Update downloaden… {f:P0}"));
+            var script = await Updater.DownloadAsync(r, progress);
+            Updater.StartInstall(script);
+        }
+        catch (Exception e)
+        {
+            Log.Write("update mislukt: " + e.Message);
+            await Info("Update mislukt", "De nieuwe versie kon niet worden geïnstalleerd:\n" + e.Message +
+                                         "\n\nJe kunt verder met de huidige versie.");
+            SetStatus("Klaar om te starten");
+            return false;
+        }
+        Close();
+        return true;
     }
 
     // ------------------------------------------------------------------ controle bij opstart

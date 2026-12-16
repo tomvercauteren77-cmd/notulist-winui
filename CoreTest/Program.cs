@@ -629,5 +629,57 @@ Console.WriteLine("\n11. Audioformaten computergeluid");
     Check(SystemAudio.ToMono(f32, 8, 2, 32, SystemAudio.SampleKind.Unsupported).Length == 0, "Omzetten: niet-ondersteund formaat geeft niets");
 }
 
+// 12. Updates: release lezen, versies vergelijken, download met controle (lokale nepserver)
+Console.WriteLine("\n12. Updates");
+{
+    Check(Updater.ParseTag("v2.10.0") > Updater.ParseTag("v2.9.1")! && Updater.ParseTag("2.9") == new Version(2, 9, 0) &&
+          Updater.ParseTag("nieuw") is null, "Updater.ParseTag");
+    // een kleine zip zoals een echte release: Notulist-x\install.ps1
+    var zdir = Path.Combine(dir, "upd-src", "Notulist-9.9.9");
+    Directory.CreateDirectory(zdir);
+    File.WriteAllText(Path.Combine(zdir, "install.ps1"), "# test");
+    var zpath = Path.Combine(dir, "upd.zip");
+    File.Delete(zpath);
+    System.IO.Compression.ZipFile.CreateFromDirectory(Path.Combine(dir, "upd-src"), zpath);
+    var zbytes = File.ReadAllBytes(zpath);
+    var zsha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zbytes)).ToLowerInvariant();
+    var ul = new HttpListener();
+    var uport = 19000 + Random.Shared.Next(1000);
+    ul.Prefixes.Add($"http://127.0.0.1:{uport}/");
+    ul.Start();
+    _ = Task.Run(async () =>
+    {
+        while (ul.IsListening)
+        {
+            HttpListenerContext c;
+            try { c = await ul.GetContextAsync(); } catch { break; }
+            var b = c.Request.Url!.AbsolutePath == "/zip" ? zbytes : Encoding.UTF8.GetBytes("niet gevonden");
+            c.Response.StatusCode = c.Request.Url.AbsolutePath == "/zip" ? 200 : 404;
+            await c.Response.OutputStream.WriteAsync(b);
+            c.Response.Close();
+        }
+    });
+    JsonNode Rel(string tag, string sha, bool pre = false) => JsonNode.Parse($$"""
+        {"tag_name":"{{tag}}","prerelease":{{(pre ? "true" : "false")}},"body":"## Notulist\n- nieuw",
+         "assets":[{"name":"Notulist-{{tag.TrimStart('v')}}-src.txt","size":1,"browser_download_url":"x"},
+                   {"name":"Notulist-{{tag.TrimStart('v')}}-win-x64.zip","size":{{zbytes.Length}},"digest":"sha256:{{sha}}",
+                    "browser_download_url":"http://127.0.0.1:{{uport}}/zip"}]}
+        """)!;
+    var rel = Updater.Parse(Rel("v9.9.9", zsha));
+    Check(rel is { Version: { Major: 9 }, Size: > 0 } && rel.ZipUrl.EndsWith("/zip") && rel.Sha256 == zsha, "Updater.Parse: Windows-zip en SHA-256 gekozen");
+    Check(Updater.Parse(Rel("v9.9.9", zsha, pre: true)) is null, "Updater.Parse: voorlopige release genegeerd");
+    var script = await Updater.DownloadAsync(rel!);
+    Check(script.EndsWith(Path.Combine("Notulist-9.9.9", "install.ps1")) && File.Exists(script), "Updater.DownloadAsync: nagekeken en uitgepakt");
+    string? err = null;
+    try { await Updater.DownloadAsync(Updater.Parse(Rel("v9.9.9", new string('0', 64)))!); }
+    catch (Exception e) { err = e.Message; }
+    Check(err?.Contains("SHA-256") == true, "Updater.DownloadAsync: verkeerde SHA-256 geweigerd");
+    err = null;
+    try { await Updater.DownloadAsync(rel! with { ZipUrl = "https://example.com/x.zip" }); }
+    catch (Exception e) { err = e.Message; }
+    Check(err?.Contains("downloadadres") == true, "Updater.DownloadAsync: vreemd downloadadres geweigerd");
+    ul.Stop();
+}
+
 Console.WriteLine(fails == 0 ? "\nALLES OK" : $"\n{fails} FOUT(EN)");
 return fails;

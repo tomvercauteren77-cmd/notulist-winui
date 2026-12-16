@@ -96,6 +96,14 @@ aanwezig heft het ook op.
   een groene statusregel. Een probleem: een melding, met *Standaardmodel gebruiken* als een gekozen model verdwenen is.
   Alles staat in `notulist.log`. Handmatig: `CoreTest --controle <map met Assets>`. In de modellijst is het
   ingetrokken `gemini-3-pro-preview` vervangen door `gemini-3.1-pro-preview`.
+- **2.9.0 Updates** (`Core/Updater.cs`): bij het opstarten vraagt Notulist de nieuwste release op bij GitHub
+  (publieke repo, geen sleutel). Is die nieuwer en loopt er niets, dan de vraag *Installeren / Later / Deze versie
+  overslaan* (`skip_version` in `config.json`). Installeren: de `-win-x64.zip` downloaden, grootte en SHA-256 (het
+  `digest` van GitHub) nakijken, uitpakken in `%TEMP%\Notulist-update` en `install.ps1 -NoKey -WaitPid <pid> -Start`
+  van de nieuwe versie starten; dat wacht tot Notulist dicht is, installeert in dezelfde map en start Notulist
+  opnieuw. Alleen een geïnstalleerde Notulist (met `install.ps1` naast de exe) werkt zichzelf bij. Een release moet
+  dus altijd de zip `Notulist-<versie>-win-x64.zip` als bijlage hebben. Tests: `NOTULIST_UPDATE_FEED` (alleen met
+  eigen `NOTULIST_CONFIG`) wijst naar een nepserver.
 
 ## Nieuw in 2.5
 

@@ -144,6 +144,8 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 
 ## Problemen
 
+- **Controle bij het opstarten**: Notulist kijkt bij elke start na of je Gemini-sleutel werkt, of de gekozen modellen nog bestaan, en laat een kort proefzinnetje transcriberen. Alles goed: een groene melding bovenaan. Is een gekozen model verdwenen, dan zet **Standaardmodel gebruiken** het recht.
+- **Updates**: is er een nieuwe versie, dan vraagt Notulist bij het starten of ze mag worden geïnstalleerd. Notulist sluit dan even af en start opnieuw; je vergaderingen, instellingen en sleutels blijven. Met *Deze versie overslaan* vraagt Notulist het pas weer bij de volgende versie.
 - **Crash of stroom weg tijdens de opname**: bij de volgende start stelt Notulist voor om verder op te nemen of de vergadering te verwerken. Wat opgenomen was, is bewaard.
 - **Geen internet**: de opname loopt gewoon door. De live-stukken wachten en worden vanzelf verstuurd als de verbinding terug is. Ook het verslag wacht (standaard tot 15 minuten; in te stellen bij Instellingen).
 - **Geen of een verkeerde API-sleutel**: open Instellingen, plak de sleutel en klik **Testen**.

@@ -3,14 +3,25 @@
     install.cmd                  dubbelklik (installeren of bijwerken)
     install.ps1 -Uninstall       verwijderen (vergaderingen in Documenten\Notulist blijven staan)
   Opties voor tests: -InstallDir <map>  -NoShortcuts  -NoKey
+  Update vanuit Notulist zelf: -WaitPid <proces> (wachten tot Notulist gesloten is)  -Start (daarna Notulist starten)
 #>
 param(
     [switch]$Uninstall,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Notulist WinUI'),
     [switch]$NoShortcuts,
-    [switch]$NoKey
+    [switch]$NoKey,
+    [int]$WaitPid = 0,
+    [switch]$Start
 )
 $ErrorActionPreference = 'Stop'
+if ($WaitPid) {
+    # bij een update vanuit Notulist: een fout niet laten wegflitsen
+    trap {
+        Write-Host "`nInstalleren mislukt: $_" -ForegroundColor Red
+        Read-Host 'Druk Enter om te sluiten'
+        exit 1
+    }
+}
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $shortcutDirs = @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'))
 
@@ -66,6 +77,14 @@ if ([Environment]::OSVersion.Version.Build -lt 19041) {
 
 # 1. Bestanden kopiëren (een draaiende Notulist eerst sluiten)
 Write-Step "Bestanden kopiëren naar $InstallDir"
+if ($WaitPid) {
+    $p = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
+    if ($p) {
+        Write-Host 'Wachten tot Notulist gesloten is...'
+        if (-not $p.WaitForExit(120000)) { $p | Stop-Process -Force -ErrorAction SilentlyContinue }
+        Start-Sleep 1
+    }
+}
 $running = Get-Process Notulist -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" }
 if ($running) {
     Read-Host 'Notulist is nog open. Sluit het venster en druk dan Enter'
@@ -101,4 +120,10 @@ if (-not $NoKey) {
     Ask-Key 'ANTHROPIC_API_KEY' 'Anthropic' 'https://console.anthropic.com' 'Een Claude Pro/Max-abonnement dekt API-gebruik niet; je laadt daar apart tegoed op.'
 }
 
-Write-Host "`nKlaar! Start Notulist via de snelkoppeling op het bureaublad of in het Startmenu." -ForegroundColor Green
+if ($Start) {
+    Write-Host "`nKlaar! Notulist $ver start opnieuw." -ForegroundColor Green
+    Start-Process (Join-Path $InstallDir 'Notulist.exe') -WorkingDirectory $InstallDir
+    Start-Sleep 2
+} else {
+    Write-Host "`nKlaar! Start Notulist via de snelkoppeling op het bureaublad of in het Startmenu." -ForegroundColor Green
+}
