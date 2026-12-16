@@ -178,6 +178,66 @@ public sealed partial class MainWindow : Window
                       "Nu instellen?", "Instellingen openen", "Later"))
             await ShowSettings();
         await OfferRecovery();
+        await StartupCheck();
+    }
+
+    // ------------------------------------------------------------------ controle bij opstart
+    /// <summary>
+    /// Sleutel, gekozen modellen en een echte proeftranscriptie nakijken (Health.Run, op de achtergrond). Is een gekozen
+    /// model verdwenen, dan kan de gebruiker meteen terug naar het standaardmodel.
+    /// </summary>
+    async Task StartupCheck()
+    {
+        if (Gemini.Fake || Keys.Gemini is null) return;
+        Health.Report r;
+        try { r = await Task.Run(() => Health.Run()); }
+        catch (Exception e)
+        {
+            Log.Write("controle bij opstart mislukt: " + e.Message);
+            return;
+        }
+        bool idle = !_recording && _meeting is null;
+        if (r.Offline)
+        {
+            if (idle) SetStatus("⚠ Controle bij opstart: Gemini is niet bereikbaar. Kijk de internetverbinding na.");
+            return;
+        }
+        if (r.Problems.Count == 0)
+        {
+            if (idle) SetStatus("✓ Controle bij opstart in orde: sleutel, modellen en proeftranscriptie");
+            return;
+        }
+        var fixable = r.Problems.Where(p => p.ConfigKey != null).ToList();
+        var text = string.Join("\n\n", r.Problems.Select(p => "• " + p.Text)) +
+                   "\n\nZonder oplossing kan de transcriptie of de samenvatting mislukken.";
+        var d = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "Controle bij opstart",
+            Content = new ScrollViewer { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, MaxHeight = 420 },
+            PrimaryButtonText = fixable.Count > 0 ? "Standaardmodel gebruiken" : "",
+            SecondaryButtonText = "Instellingen openen", CloseButtonText = "Later",
+            DefaultButton = fixable.Count > 0 ? ContentDialogButton.Primary : ContentDialogButton.Secondary,
+        };
+        ContentDialogResult res;
+        try { res = await d.ShowAsync(); }
+        catch (Exception e)       // er stond al een ander dialoogvenster open
+        {
+            Log.Write("controle bij opstart: melding niet getoond: " + e.Message);
+            SetStatus("⚠ Controle bij opstart: " + r.Problems[0].Text);
+            return;
+        }
+        if (res == ContentDialogResult.Primary)
+        {
+            foreach (var p in fixable)
+            {
+                Config.Set(p.ConfigKey!, Config.Default(p.ConfigKey!));
+                Log.Write($"controle: {p.ConfigKey} terug naar standaard ({Config.Str(p.ConfigKey!)})");
+            }
+            SetStatus("✓ Standaardmodel ingesteld: " + string.Join(", ", fixable.Select(p => Config.Str(p.ConfigKey!)).Distinct()));
+            UpdatePrepSummary();
+        }
+        else if (res == ContentDialogResult.Secondary) await ShowSettings();
+        else SetStatus("⚠ Controle bij opstart: " + r.Problems[0].Text);
     }
 
     // ------------------------------------------------------------------ herstel na een crash

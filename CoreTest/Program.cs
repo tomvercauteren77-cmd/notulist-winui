@@ -17,6 +17,16 @@ if (args.Length == 3 && args[0] == "--woordenlijst")
         Console.WriteLine($"{gch.Count(),3}x  {gch.Key}");
     return 0;
 }
+// Echte controle bij opstart (met de sleutels uit de omgeving): CoreTest --controle <map met Assets/proefzin.wav>
+if (args.Length >= 1 && args[0] == "--controle")
+{
+    if (args.Length > 1) AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", args[1]);
+    var rep = await Health.Run();
+    Console.WriteLine(rep.Offline ? "OFFLINE" : rep.Problems.Count == 0 ? "IN ORDE" : "PROBLEMEN");
+    foreach (var g in rep.Passed) Console.WriteLine("goed: " + g);
+    foreach (var p in rep.Problems) Console.WriteLine("probleem: " + p.Text + (p.ConfigKey != null ? $" [herstelbaar: {p.ConfigKey}]" : ""));
+    return rep.Problems.Count == 0 && !rep.Offline ? 0 : 1;
+}
 var dir = args[0];
 int fails = 0;
 void Check(bool ok, string what)
@@ -71,6 +81,19 @@ Check(gl == "Over KLIKT Verbindt en KLIKT Opent, KLIKT en KLIKT. Het klikt goed,
 var gl2 = Util.ApplyGlossary("We gaan naar park ter beuken.", "Park Ter Beuken");
 Check(gl2 == "We gaan naar Park Ter Beuken.", "Woordenlijst met meerdere woorden: " + gl2);
 
+// 1c. controle bij opstart: verdwenen modellen en beoordeling van de proeftranscriptie
+{
+    var avail = new HashSet<string> { "gemini-2.5-flash", "gemini-2.5-pro" };
+    var cfg = new Dictionary<string, string> { ["live_model"] = "gemini-2.5-flash", ["final_model"] = "gemini-3-pro-preview", ["summary_model"] = "weg-model" };
+    var miss = Health.MissingModels(avail, k => cfg.GetValueOrDefault(k, ""));
+    Check(miss.Count == 2 && miss[0].ConfigKey == "final_model" && miss[0].Text.Contains("gemini-3-pro-preview") && miss[1].ConfigKey == "summary_model",
+          "Health.MissingModels: " + string.Join(" | ", miss.Select(m => m.ConfigKey + ": " + m.Text)));
+    Check(Health.MissingModels(new HashSet<string> { "x" }, k => cfg.GetValueOrDefault(k, "")).All(m => m.ConfigKey is null),
+          "Health.MissingModels: geen herstel als het standaardmodel ook weg is");
+    Check(Health.TranscriptOk("Dit is een korte proef van de transcriptie in Notulist. Het weer is vandaag zonnig en droog.") &&
+          Health.TranscriptOk("dit is een korte proef van de transcriptie in notulist het weer is zonnig") &&
+          !Health.TranscriptOk("Onbekend: (testmodus) tekst."), "Health.TranscriptOk");
+}
 // 2. Word heen en terug
 var docx = Path.Combine(dir, "test.docx");
 DocxIO.MarkdownToDocx("# Titel\n\nTekst met **vet** & <tekens>.\n- punt een\n  - sub\n\n| Wie | Wat |\n|---|---|\n| An | iets |", docx, "Test");

@@ -90,6 +90,12 @@ aanwezig heft het ook op.
   `transcriptie.md` en de stukken worden atomair geschreven.
 - **2.8.7 Compacte agenda**: de agendapunten zijn even hoog als een regel in *Mijn notities* (de standaard
   minimumhoogte van 40 px per ListView-rij is weg), zodat je meer punten tegelijk ziet.
+- **2.9.0 Controle bij opstart** (`Core/Health.cs`): op de achtergrond kijkt Notulist na of de Gemini-sleutel aanvaard
+  wordt, of de gekozen Gemini- en Claude-modellen nog bestaan (lijst van Google en Anthropic), en doet een echte
+  proeftranscriptie van een gesproken zinnetje (`Assets/proefzin.wav`, 7 s) met het live- en het eindmodel. Alles goed:
+  een groene statusregel. Een probleem: een melding, met *Standaardmodel gebruiken* als een gekozen model verdwenen is.
+  Alles staat in `notulist.log`. Handmatig: `CoreTest --controle <map met Assets>`. In de modellijst is het
+  ingetrokken `gemini-3-pro-preview` vervangen door `gemini-3.1-pro-preview`.
 
 ## Nieuw in 2.5
 

@@ -17,7 +17,7 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
-    <Version>2.8.7</Version>
+    <Version>2.9.0</Version>
     <Product>Notulist</Product>
     <SatelliteResourceLanguages>nl;en</SatelliteResourceLanguages>
     <ApplicationIcon>Assets\notulist.ico</ApplicationIcon>
@@ -35,6 +35,7 @@
   <ItemGroup>
     <Content Include="Assets\notulist.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Help.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\proefzin.wav" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
