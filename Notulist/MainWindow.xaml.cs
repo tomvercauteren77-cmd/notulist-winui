@@ -307,12 +307,18 @@ public sealed partial class MainWindow : Window
         }
         if (res == ContentDialogResult.Primary)
         {
-            foreach (var p in fixable)
+            // de genoemde instelling, en elke andere instelling met hetzelfde kapotte model
+            var keys = fixable.Select(p => p.ConfigKey!)
+                .Concat(fixable.Where(p => p.Model != null)
+                    .SelectMany(p => Health.GeminiRoles.Select(r => r.Key).Where(k => Config.Str(k) == p.Model &&
+                        Config.Default(k) is { } d && d.ToString() != p.Model)))
+                .Distinct().ToList();
+            foreach (var k in keys)
             {
-                Config.Set(p.ConfigKey!, Config.Default(p.ConfigKey!));
-                Log.Write($"controle: {p.ConfigKey} terug naar standaard ({Config.Str(p.ConfigKey!)})");
+                Config.Set(k, Config.Default(k));
+                Log.Write($"controle: {k} terug naar standaard ({Config.Str(k)})");
             }
-            SetStatus("✓ Standaardmodel ingesteld: " + string.Join(", ", fixable.Select(p => Config.Str(p.ConfigKey!)).Distinct()));
+            SetStatus("✓ Standaardmodel ingesteld: " + string.Join(", ", keys.Select(Config.Str).Distinct()));
             UpdatePrepSummary();
         }
         else if (res == ContentDialogResult.Secondary) await ShowSettings();
@@ -1542,6 +1548,9 @@ public sealed partial class MainWindow : Window
             if (_recording) SetStatus(_paused ? "⏸ Gepauzeerd: wat nu gezegd wordt, komt niet in de opname" : RecStatus);
         }
         else if (f.Status is "klaar" or "fout") { }
+        else if (snap.NetDown is DateTime nq && snap.Pending > 0 && snap.Quota)
+            SetFinal($"⚠ Gemini weigert: tegoed of quotum op (sinds {nq:HH:mm}). Vul aan op aistudio.google.com (Billing). " +
+                     $"{snap.Pending} stuk(ken) wachten en worden daarna vanzelf verwerkt; de opname loopt gewoon door.");
         else if (snap.NetDown is DateTime nd && snap.Pending > 0)
             SetFinal($"⚠ Geen verbinding met Gemini (sinds {nd:HH:mm}): {snap.Pending} stuk(ken) wachten en worden vanzelf opnieuw verstuurd. " +
                      "De opname loopt gewoon door.");

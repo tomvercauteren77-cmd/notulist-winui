@@ -12,7 +12,8 @@ namespace Notulist;
 public static class Health
 {
     /// <param name="ConfigKey">instelling die naar haar standaardwaarde terug kan om het probleem op te lossen</param>
-    public record Problem(string Text, string? ConfigKey = null);
+    /// <param name="Model">het model dat niet werkt: ook andere instellingen met dit model gaan dan terug naar de standaard</param>
+    public record Problem(string Text, string? ConfigKey = null, string? Model = null);
 
     /// <param name="Offline">Gemini was niet bereikbaar (netwerk of drukte): niets kunnen controleren</param>
     public record Report(List<Problem> Problems, List<string> Passed, bool Offline);
@@ -60,7 +61,7 @@ public static class Health
             bool canReset = def != null && def != m && available.Contains(def);
             list.Add(new($"Het {kind}-model '{m}' ({label}) bestaat niet meer bij {vendor}." +
                          (canReset ? $" Het standaardmodel is {def}." : " Kies een ander model bij Instellingen."),
-                         canReset ? k : null));
+                         canReset ? k : null, m));
         }
         return list;
     }
@@ -110,7 +111,7 @@ public static class Health
         var txt = await resp.Content.ReadAsStringAsync(ct);
         if (resp.IsSuccessStatusCode) return JsonNode.Parse(txt)!;
         var code = (int)resp.StatusCode;
-        throw new AiException($"HTTP {code}: {(txt.Length > 200 ? txt[..200] : txt)}",
+        throw new AiException(AiException.Describe(code, txt),
                               transient: code is 429 or >= 500, setup: code is 400 or 401 or 403);
     }
 
@@ -145,26 +146,44 @@ public static class Health
         if (File.Exists(wavPath))
         {
             var wav = await File.ReadAllBytesAsync(wavPath, ct);
-            var tests = new List<(string Model, int Thinking)>();
-            string live = Config.Str("live_model"), fin = Config.Str("final_model");
-            if (models.Contains(live)) tests.Add((live, 0));
-            if (models.Contains(fin) && fin != live) tests.Add((fin, 1024));
-            foreach (var (m, thinking) in tests)
+            // per model één proef: live (geen denkbudget) en eind (zoals in de app) met audio; samenvatting met tekst.
+            // Een model in de lijst kan toch geweigerd worden (bv. "no longer available to new users"): dat blijkt pas hier.
+            var tests = new List<(string Key, string Model, int? Thinking, bool Audio)>();
+            foreach (var (k, think, audio) in new[] { ("live_model", (int?)0, true), ("final_model", 1024, true), ("summary_model", null, false) })
+            {
+                var m = Config.Str(k);
+                if (models.Contains(m) && tests.All(t => t.Model != m)) tests.Add((k, m, think, audio));
+            }
+            foreach (var (k, m, thinking, audio) in tests)
             {
                 var sw = Stopwatch.StartNew();
+                var what = audio ? "proeftranscriptie" : "proefvraag";
                 try
                 {
-                    var t = await Gemini.Generate(m, new JsonArray(Gemini.Audio(wav), Gemini.Text(Prompt)),
-                                                  thinking: thinking, timeoutSec: 90, maxTokens: 4096, attempts: 2, ct: ct);
-                    Log.Write($"controle: proeftranscriptie {m} ({sw.Elapsed.TotalSeconds:0.0} s): {Short(t)}");
-                    if (TranscriptOk(t)) passed.Add($"proeftranscriptie {m}");
-                    else problems.Add(new($"De proeftranscriptie met {m} gaf een onverwacht resultaat: \"{Short(t)}\""));
+                    var parts = audio ? new JsonArray(Gemini.Audio(wav), Gemini.Text(Prompt))
+                                      : new JsonArray(Gemini.Text("Antwoord met één woord: wat is de hoofdstad van België?"));
+                    var t = await Gemini.Generate(m, parts, thinking: thinking, timeoutSec: 90, maxTokens: 4096, attempts: 2, ct: ct);
+                    Log.Write($"controle: {what} {m} ({sw.Elapsed.TotalSeconds:0.0} s): {Short(t)}");
+                    if (audio ? TranscriptOk(t) : t.Contains("Brussel", StringComparison.OrdinalIgnoreCase)) passed.Add($"{what} {m}");
+                    else problems.Add(new($"De {what} met {m} gaf een onverwacht resultaat: \"{Short(t)}\""));
                 }
                 catch (Exception e)
                 {
-                    Log.Write($"controle: proeftranscriptie {m} mislukt: {e.Message}");
-                    problems.Add(new($"De proeftranscriptie met {m} mislukte: {Short(e.Message)}" +
-                                     (AiException.IsTransient(e) ? " (netwerk of drukte bij Google; later opnieuw proberen)" : "")));
+                    Log.Write($"controle: {what} {m} mislukt: {e.Message}");
+                    if (AiException.IsQuota(e))
+                        problems.Add(new($"Gemini weigert: het tegoed of quotum van je Google-project is op ({Short(e.Message)}). " +
+                                         "Vul aan op aistudio.google.com (Billing); zonder tegoed werkt de transcriptie niet."));
+                    else if (AiException.ModelGone(e))
+                    {
+                        var def = Config.Default(k) is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+                        bool canReset = def != null && def != m && models.Contains(def);
+                        problems.Add(new($"Het Gemini-model '{m}' is niet (meer) beschikbaar voor jouw sleutel ({Short(e.Message)})." +
+                                         (canReset ? $" Het standaardmodel is {def}." : " Kies een ander model bij Instellingen."),
+                                         canReset ? k : null, m));
+                    }
+                    else
+                        problems.Add(new($"De {what} met {m} mislukte: {Short(e.Message)}" +
+                                         (AiException.IsTransient(e) ? " (netwerk of drukte bij Google; later opnieuw proberen)" : "")));
                 }
             }
         }

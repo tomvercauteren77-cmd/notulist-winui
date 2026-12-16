@@ -8,8 +8,47 @@ using Anthropic.Models.Beta.Messages;
 
 namespace Notulist;
 
-public class AiException(string message, bool transient = false, bool setup = false) : Exception(message)
+public class AiException(string message, bool transient = false, bool setup = false, bool quota = false) : Exception(message)
 {
+    /// <summary>
+    /// Tegoed of quotum op (HTTP 402, of 429 "exceeded your current quota"): ook tijdelijk (na opwaarderen of na een
+    /// minuut gaat het weer), maar snel opnieuw proberen heeft geen zin en de gebruiker moet het weten.
+    /// </summary>
+    public bool Quota { get; } = quota;
+
+    public static bool IsQuota(Exception e) =>
+        e is AiException { Quota: true } || e.InnerException is { } i && IsQuota(i);
+
+    /// <summary>
+    /// Foutantwoord van Gemini als één regel: "HTTP 429 RESOURCE_EXHAUSTED: You exceeded ..." in plaats van het
+    /// volledige JSON-blok (dat maakte het logboek bij een fout tienduizenden regels lang).
+    /// </summary>
+    public static string Describe(int code, string body, int max = 220)
+    {
+        string? msg = null, status = null;
+        try
+        {
+            var err = JsonNode.Parse(body)?["error"];
+            msg = err?["message"]?.GetValue<string>();
+            status = err?["status"]?.GetValue<string>();
+        }
+        catch { }
+        msg = (msg ?? body).ReplaceLineEndings(" ").Trim();
+        if (msg.Length > max) msg = msg[..max] + "…";
+        return $"HTTP {code}{(status is { Length: > 0 } ? " " + status : "")}: {msg}";
+    }
+
+    /// <summary>Is dit foutantwoord een leeg tegoed of een opgebruikt quotum?</summary>
+    public static bool QuotaBody(int code, string body) =>
+        code == 402 || code == 429 && (body.Contains("quota", StringComparison.OrdinalIgnoreCase) ||
+                                       body.Contains("credits", StringComparison.OrdinalIgnoreCase) ||
+                                       body.Contains("billing", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Model bestaat niet (meer), of niet meer voor nieuwe gebruikers (HTTP 404).</summary>
+    public static bool ModelGone(Exception e) =>
+        e.Message.StartsWith("HTTP 404") || e.Message.Contains("no longer available", StringComparison.OrdinalIgnoreCase) ||
+        e.InnerException is { } i && ModelGone(i);
+
     /// <summary>Netwerkfout, time-out of tijdelijke serverfout (429/5xx): later opnieuw proberen heeft zin.</summary>
     public bool Transient { get; } = transient;
 
@@ -36,6 +75,8 @@ public static class Gemini
     public static volatile bool FakeOffline;
     /// <summary>Alleen voor tests (testmodus): doen alsof de sleutel ongeldig is.</summary>
     public static volatile bool FakeBadKey;
+    /// <summary>Alleen voor tests (testmodus): doen alsof het tegoed op is (HTTP 402).</summary>
+    public static volatile bool FakeQuota;
 
     public static JsonObject Text(string t) => new() { ["text"] = t };
 
@@ -50,6 +91,7 @@ public static class Gemini
         {
             await Task.Delay(300, ct);
             if (FakeOffline) throw new AiException("Netwerkfout of time-out: (testmodus, offline)", true);
+            if (FakeQuota) throw new AiException("HTTP 402 RESOURCE_EXHAUSTED: (testmodus) prepayment credits are depleted", true, quota: true);
             if (FakeBadKey) throw new AiException("HTTP 400: API key not valid (testmodus)", setup: true);
             if (fake != null) return fake;
             return parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
@@ -84,13 +126,15 @@ public static class Gemini
                 var txt = await resp.Content.ReadAsStringAsync(cts.Token);
                 if (!resp.IsSuccessStatusCode)
                 {
-                    last = $"HTTP {(int)resp.StatusCode}: {Trunc(txt, 300)}";
+                    var code = (int)resp.StatusCode;
+                    last = AiException.Describe(code, txt);
+                    // tegoed of quotum op: meteen melden; wie ons aanroept, probeert het later (en trager) opnieuw
+                    if (AiException.QuotaBody(code, txt)) throw new AiException(last, transient: true, quota: true);
                     transient = resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError
                             or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
-                    if (retry && resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError
-                            or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)
+                    if (retry && transient)
                     {
-                        Log.Write($"{model}: {Trunc(last, 100)} - nieuwe poging");
+                        Log.Write($"{model}: {Trunc(last, 120)} - nieuwe poging");
                         await Task.Delay(TimeSpan.FromSeconds(3 * (attempt + 1) * (attempt + 1)), ct);
                         continue;
                     }

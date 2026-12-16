@@ -83,8 +83,8 @@ Check(gl2 == "We gaan naar Park Ter Beuken.", "Woordenlijst met meerdere woorden
 
 // 1c. controle bij opstart: verdwenen modellen en beoordeling van de proeftranscriptie
 {
-    var avail = new HashSet<string> { "gemini-2.5-flash", "gemini-2.5-pro" };
-    var cfg = new Dictionary<string, string> { ["live_model"] = "gemini-2.5-flash", ["final_model"] = "gemini-3-pro-preview", ["summary_model"] = "weg-model" };
+    var avail = new HashSet<string> { "gemini-3.5-flash", "gemini-2.5-pro" };
+    var cfg = new Dictionary<string, string> { ["live_model"] = "gemini-3.5-flash", ["final_model"] = "gemini-3-pro-preview", ["summary_model"] = "weg-model" };
     var miss = Health.MissingModels(avail, k => cfg.GetValueOrDefault(k, ""));
     Check(miss.Count == 2 && miss[0].ConfigKey == "final_model" && miss[0].Text.Contains("gemini-3-pro-preview") && miss[1].ConfigKey == "summary_model",
           "Health.MissingModels: " + string.Join(" | ", miss.Select(m => m.ConfigKey + ": " + m.Text)));
@@ -93,6 +93,19 @@ Check(gl2 == "We gaan naar Park Ter Beuken.", "Woordenlijst met meerdere woorden
     Check(Health.TranscriptOk("Dit is een korte proef van de transcriptie in Notulist. Het weer is vandaag zonnig en droog.") &&
           Health.TranscriptOk("dit is een korte proef van de transcriptie in notulist het weer is zonnig") &&
           !Health.TranscriptOk("Onbekend: (testmodus) tekst."), "Health.TranscriptOk");
+    // foutantwoorden zoals ze in het logboek van 16/12/2026 stonden
+    var q429 = "{\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n    \"status\": \"RESOURCE_EXHAUSTED\"\n  }\n}\n";
+    var q402 = "{\"error\":{\"code\":402,\"message\":\"Your prepayment credits are depleted. Please go to AI Studio.\",\"status\":\"RESOURCE_EXHAUSTED\"}}";
+    var gone = "{\"error\":{\"code\":404,\"message\":\"This model models/gemini-2.5-flash is no longer available to new users.\",\"status\":\"NOT_FOUND\"}}";
+    var d429 = AiException.Describe(429, q429);
+    Check(d429 == "HTTP 429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details." &&
+          !d429.Contains('\n') && AiException.Describe(500, "<html>fout</html>") == "HTTP 500: <html>fout</html>", "AiException.Describe: één regel");
+    Check(AiException.QuotaBody(429, q429) && AiException.QuotaBody(402, q402) && !AiException.QuotaBody(429, "{\"error\":{\"message\":\"overloaded\"}}") &&
+          !AiException.QuotaBody(404, gone), "AiException.QuotaBody");
+    Check(AiException.ModelGone(new AiException(AiException.Describe(404, gone), setup: true)) &&
+          !AiException.ModelGone(new AiException(d429, true, quota: true)), "AiException.ModelGone");
+    Check(AiException.IsQuota(new AggregateException(new AiException(d429, true, quota: true))) &&
+          AiException.IsTransient(new AiException(d429, true, quota: true)), "AiException.IsQuota: ook tijdelijk, ook ingepakt");
 }
 // 2. Word heen en terug
 var docx = Path.Combine(dir, "test.docx");
@@ -268,6 +281,20 @@ Config.Set("network_wait_seconds", 20);
     Check(last.Seq == nseq && Math.Abs(last.Start - 20) < 0.01, $"Verder opnemen na herstel: stuk #{last.Seq} begint op {Util.FmtT(last.Start)}");
     var pcm20 = r.AudioAt(19, 2);
     Check(pcm20.Length == Util.SR * 2 * 2, $"Terugluisteren: 2 s audio rond de overgang ({pcm20.Length} bytes)");
+    // tegoed op (HTTP 402, zoals op 16/12/2026): stukken wachten (niet "fout"), de melding zegt "tegoed", daarna alles verwerkt
+    Gemini.FakeQuota = true;
+    var spq = Noise(6);
+    for (int i = 0; i < spq.Length; i += 3200) ch2.Push(spq[i..(i + 3200)]);
+    ch2.Flush();
+    for (int i = 0; i < 50 && !r.Snapshot().Quota; i++) await Task.Delay(100);
+    var sq = r.Snapshot();
+    Check(sq.Quota && sq.NetDown != null && sq.Chunks.Any(c => c.Error == "wacht op Gemini-tegoed") && sq.Chunks.All(c => c.Status != "fout"),
+          "Tegoed op: stukken wachten op tegoed (" + string.Join(", ", sq.Chunks.Select(c => c.Status)) + ")");
+    Gemini.FakeQuota = false;
+    for (int i = 0; i < 150 && r.Snapshot().Pending > 0; i++) await Task.Delay(100);
+    var sq2 = r.Snapshot();
+    Check(!sq2.Quota && sq2.NetDown is null && sq2.Chunks.All(c => c.Status is "klaar" or "stil"),
+          "Tegoed terug: alle stukken verwerkt (" + string.Join(", ", sq2.Chunks.Select(c => c.Status)) + ")");
     // eindverwerking terwijl het netwerk even weg is: wacht en gaat verder, zonder live-tekst als noodoplossing
     for (int i = 0; i < 100 && r.Snapshot().Pending > 0; i++) await Task.Delay(100);
     Gemini.FakeOffline = true;

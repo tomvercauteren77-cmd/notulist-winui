@@ -148,6 +148,7 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 - **Updates**: is er een nieuwe versie, dan vraagt Notulist bij het starten of ze mag worden geïnstalleerd. Notulist sluit dan even af en start opnieuw; je vergaderingen, instellingen en sleutels blijven. Met *Deze versie overslaan* vraagt Notulist het pas weer bij de volgende versie.
 - **Crash of stroom weg tijdens de opname**: bij de volgende start stelt Notulist voor om verder op te nemen of de vergadering te verwerken. Wat opgenomen was, is bewaard.
 - **Geen internet**: de opname loopt gewoon door. De live-stukken wachten en worden vanzelf verstuurd als de verbinding terug is. Ook het verslag wacht (standaard tot 15 minuten; in te stellen bij Instellingen).
+- **Gemini-tegoed op**: de melding zegt dan *tegoed of quotum op*. Vul aan op aistudio.google.com (Billing). De opname loopt door; de wachtende stukken worden daarna vanzelf verwerkt.
 - **Geen of een verkeerde API-sleutel**: open Instellingen, plak de sleutel en klik **Testen**.
 - **Mislukte stukken opnieuw**: verschijnt als een stuk niet verwerkt kon worden; klik erop om het opnieuw te proberen.
 - **Sprekernamen kloppen niet**: vink de juiste aanwezigen aan, gebruik bij online vergaderingen *Jouw naam*, en gebruik *Sprekers hernoemen…*.

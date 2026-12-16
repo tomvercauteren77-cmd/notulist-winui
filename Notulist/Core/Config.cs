@@ -15,7 +15,7 @@ public static class Config
 
     static readonly Dictionary<string, JsonNode> Defaults = new()
     {
-        ["live_model"] = "gemini-2.5-flash",
+        ["live_model"] = "gemini-3.5-flash",       // 2.5-flash is sinds december 2026 dicht voor nieuwe Google-projecten
         ["final_model"] = "gemini-2.5-pro",
         ["summary_model"] = "gemini-2.5-pro",
         ["writer"] = "gemini",

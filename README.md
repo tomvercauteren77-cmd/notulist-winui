@@ -104,6 +104,18 @@ aanwezig heft het ook op.
   opnieuw. Alleen een geïnstalleerde Notulist (met `install.ps1` naast de exe) werkt zichzelf bij. Een release moet
   dus altijd de zip `Notulist-<versie>-win-x64.zip` als bijlage hebben. Tests: `NOTULIST_UPDATE_FEED` (alleen met
   eigen `NOTULIST_CONFIG`) wijst naar een nepserver.
+- **2.9.0 Lessen uit het logboek van 16/12/2026** (vergadering van 2u40 op een tweede laptop met een nieuw
+  Google-project):
+  - `gemini-2.5-flash` gaf daar 404 *"no longer available to new users"*: het standaard-livemodel is nu
+    `gemini-3.5-flash` (proef: zelfde kwaliteit, 1,4–2,8 s per stuk). Staat een model wel in de lijst van Google maar
+    weigert het je sleutel, dan vangt de proeftranscriptie dat op en biedt *Standaardmodel gebruiken* aan (voor elke
+    instelling met dat model). Het samenvattingsmodel krijgt een korte proefvraag als het een ander model is.
+  - Tegoed op (429 *exceeded your current quota*, 402 *prepayment credits are depleted*): ~1.200 nutteloze pogingen
+    in 20 minuten, en 83 live-stukken op "fout" (402 gold als blijvend). Nu: `AiException.Quota`, geen snelle
+    herhalingen, live-stukken wachten (30 s tot 3 min) en worden na het opwaarderen vanzelf verwerkt, en de
+    statusregel zegt *tegoed of quotum op* in plaats van *geen verbinding*.
+  - Foutantwoorden staan als één regel in het logboek (`AiException.Describe`) in plaats van een JSON-blok van vijf
+    regels; de live-regels noemen het model en de eindverwerking schrijft welke modellen ze gebruikt.
 
 ## Nieuw in 2.5
 

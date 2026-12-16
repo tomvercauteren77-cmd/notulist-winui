@@ -23,10 +23,11 @@ public class Chunk
 public record FinalState(string Status, string Progress, string? Error);   // idle | bezig | klaar | fout
 
 /// <param name="NetDown">sinds wanneer Gemini onbereikbaar is (stukken wachten), of null</param>
+/// <param name="Quota">Gemini weigert omdat het tegoed of quotum op is (in plaats van geen verbinding)</param>
 /// <param name="DiskError">waarom opgenomen audio niet op schijf raakt (die wacht in het geheugen), of null</param>
 /// <param name="Unsaved">aantal stukken audio dat nog niet op schijf staat</param>
 public record Snapshot(int Version, List<Chunk> Chunks, FinalState Final, int Pending, DateTime? NetDown, int ActionsVersion,
-                       string? DiskError = null, int Unsaved = 0);
+                       string? DiskError = null, int Unsaved = 0, bool Quota = false);
 
 /// <summary>
 /// Eén vergadering: live stukken, eindtranscriptie, samenvatting/verslag, acties. Alles in één map, en alles wat nodig
@@ -62,6 +63,7 @@ public class Meeting
     List<ActionItem> _actions = new();
     int _version, _actionsVersion;
     DateTime? _netDown;
+    bool _quota;           // de laatste fout was een leeg tegoed of opgebruikt quotum
     FinalState _final = new("idle", "", null);
     // stukken audio die (nog) niet op schijf konden: blijven in het geheugen tot het wel lukt
     readonly object _diskLock = new();
@@ -352,26 +354,32 @@ public class Meeting
                     c.Status = "klaar";
                     c.Error = null;
                     _netDown = null;
+                    _quota = false;
                     _version++;
                     SaveChunk(c);
                 }
-                Log.Write($"live #{seq} ({c.Dur:0} s, {voices.Count} stemmen) in {(DateTime.Now - t0).TotalSeconds:0.0} s");
+                Log.Write($"live #{seq} ({c.Dur:0} s, {voices.Count} stemmen, {Config.Str("live_model")}) in {(DateTime.Now - t0).TotalSeconds:0.0} s");
                 WriteLive();
             }
             catch (Exception e) when (AiException.IsTransient(e))
             {
                 // netwerk weg of Gemini overbelast: het stuk blijft in de wachtrij en wordt later opnieuw geprobeerd
+                // tegoed of quotum op: trager opnieuw proberen (anders honderden aanvragen per minuut die toch falen)
+                bool quota = AiException.IsQuota(e);
                 int tries;
                 lock (_lock)
                 {
                     c.Status = "wachtrij";
-                    c.Error = "wacht op netwerk";
+                    c.Error = quota ? "wacht op Gemini-tegoed" : "wacht op netwerk";
                     tries = ++c.Tries;
                     _netDown ??= DateTime.Now;
+                    _quota = quota;
                     _version++;
                     SaveChunk(c);
                 }
-                var wait = TimeSpan.FromTicks(Math.Min(NetRetryDelay.Ticks * 2, NetRetryDelay.Ticks / 6 * Math.Min(tries, 12)));
+                var wait = quota
+                    ? TimeSpan.FromTicks(NetRetryDelay.Ticks * Math.Min(2 + tries, 6))
+                    : TimeSpan.FromTicks(Math.Min(NetRetryDelay.Ticks * 2, NetRetryDelay.Ticks / 6 * Math.Min(tries, 12)));
                 Log.Write($"live #{seq}: {e.Message} - nieuwe poging over {wait.TotalSeconds:0} s");
                 Task.Delay(wait).ContinueWith(_ => { try { _queue.Add(seq); } catch { } });
             }
@@ -462,20 +470,24 @@ public class Meeting
             try
             {
                 var r = await f();
-                lock (_lock) _netDown = null;
+                lock (_lock) { _netDown = null; _quota = false; }
                 return r;
             }
             catch (Exception e) when (AiException.IsTransient(e))
             {
                 first ??= DateTime.Now;
+                bool quota = AiException.IsQuota(e);
                 lock (_lock)
                 {
                     _netDown ??= DateTime.Now;
+                    _quota = quota;
                     _version++;
                 }
                 if ((DateTime.Now - first.Value).TotalSeconds > Config.Int("network_wait_seconds")) throw;
                 Log.Write($"{what}: {e.Message} - wachten op netwerk");
-                if (report) Progress("bezig", $"{what}: geen verbinding met de AI; nieuwe poging over {NetRetryDelay.TotalSeconds:0} s…");
+                if (report) Progress("bezig", quota
+                    ? $"{what}: Gemini-tegoed of -quotum op; vul aan op aistudio.google.com. Nieuwe poging over {NetRetryDelay.TotalSeconds:0} s…"
+                    : $"{what}: geen verbinding met de AI; nieuwe poging over {NetRetryDelay.TotalSeconds:0} s…");
                 await Task.Delay(NetRetryDelay);
             }
         }
@@ -491,6 +503,8 @@ public class Meeting
             _version++;
         }
         if (State == "opname") MarkStopped();
+        Log.Write($"eind: transcriptie met {Config.Str("final_model")}" +
+                  (then != null ? $", {then} door {Writer.Label}" : ""));
         Task.Run(async () =>
         {
             try
@@ -725,7 +739,7 @@ public class Meeting
         lock (_lock)
             return new Snapshot(_version, _chunks.Values.Select(c => c.Copy()).ToList(), _final,
                                 _chunks.Values.Count(c => c.Status is "wachtrij" or "bezig"), _netDown, _actionsVersion,
-                                _diskError, _unsavedN);
+                                _diskError, _unsavedN, _quota);
     }
 
     // ------------------------------------------------------------------ bestaande vergadering openen
