@@ -234,6 +234,8 @@ foreach (var writer in new[] { "gemini", "claude" })
 
 // 5c. Herstel na een crash, wachtrij bij netwerkfouten, terugluisteren
 Meeting.NetRetryDelay = TimeSpan.FromMilliseconds(300);
+Breaker.BaseDelay = TimeSpan.FromMilliseconds(300);         // gedeelde pauze bij quotum: kort in de tests
+Breaker.MaxDelay = TimeSpan.FromSeconds(2);
 Config.Set("network_wait_seconds", 20);
 {
     var m = new Meeting("Hersteltest", "An\nBen", "", null, false);
@@ -497,6 +499,195 @@ Config.Set("network_wait_seconds", 20);
     Check(chq.MinLevel < quiet.Speech * quiet.Gain * 0.5 && tags.EndsWith("ms"), $"Gekalibreerde drempels in knippen en kanaalherkenning: {tags[^2..]}");
 }
 
+// 5g2. Logboek maskeert sleutels
+{
+    var fake = "AIza" + new string('x', 30);
+    Log.Write("test fout ?key=" + fake + " en sk-ant-" + new string('y', 20));
+    var tail = File.ReadAllLines(Log.FilePath).Last();
+    Check(!tail.Contains("xxxxxxxx") && !tail.Contains("yyyyyyyy") && tail.Contains("[sleutel verborgen]"), "Logboek: sleutelachtige tekst verborgen");
+}
+
+// 5h. Bevindingen uit de technische review (17/12): levenscyclus, gegevensbehoud, volledigheid, quotum, acties
+Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quotum, acties");
+{
+    byte[] Speech(int seconds, int seed)
+    {
+        var r = new Random(seed);
+        var b = new byte[Util.SR * 2 * seconds];
+        for (int i = 0; i < b.Length / 2; i++) BitConverter.TryWriteBytes(b.AsSpan(i * 2), (short)r.Next(-6000, 6000));
+        return b;
+    }
+    Meeting Recorded(string title, int seconds, int seed)
+    {
+        var m = new Meeting(title, "An\nBen", "", null, false);
+        var ch = new Chunker(m.AddChunk, 5, 10);
+        var sp = Speech(seconds, seed);
+        for (int i = 0; i < sp.Length; i += 3200) ch.Push(sp[i..(i + 3200)]);
+        ch.Flush();
+        return m;
+    }
+    async Task Idle(Meeting m, int max = 300) { for (int i = 0; i < max && (m.Snapshot().Pending > 0 || m.Busy); i++) await Task.Delay(100); }
+
+    // NT01 levenscyclus: 30 keer openen en verlaten, ook tijdens een quotumfout; workers ruimen op, niets loopt door
+    var lm = Recorded("Levenscyclus", 12, 7);
+    await Idle(lm);
+    lm.MarkStopped();
+    lm.Close();
+    await Task.Delay(300);
+    int baseline = Meeting.LiveThreads;
+    for (int i = 0; i < 30; i++)
+    {
+        var o = Meeting.Open(lm.Dir);
+        o.Close();
+    }
+    for (int i = 0; i < 50 && Meeting.LiveThreads > baseline; i++) await Task.Delay(100);
+    Check(Meeting.LiveThreads <= baseline, $"Levenscyclus: 30 keer openen en verlaten, workers opgeruimd ({Meeting.LiveThreads} lopen nog, was {baseline})");
+    Gemini.FakeQuota = true;
+    var qm = Recorded("Verlaten tijdens quotum", 12, 8);
+    await Task.Delay(800);
+    qm.Close();
+    await Task.Delay(500);
+    int before = Gemini.Requests;
+    Gemini.FakeQuota = false;
+    Breaker.Reset();
+    await Task.Delay(1500);
+    Check(Gemini.Requests == before && qm.Snapshot().Chunks.All(c => c.Status != "klaar"),
+          $"Verlaten vergadering stuurt na Close geen aanvragen meer ({Gemini.Requests - before} na het sluiten)");
+    var reopened = Meeting.Open(qm.Dir, resume: true);
+    await Idle(reopened);
+    Check(reopened.Snapshot().Chunks.Where(c => !c.Silent).All(c => c.Status == "klaar"), "Heropend met herstel: de wachtende stukken worden alsnog verwerkt");
+    reopened.Close();
+
+    // NT02 gegevensbehoud: audio die niet op schijf kan, wordt bij het verlaten elders veiliggesteld
+    var dm = new Meeting("Redding", "An", "", null, false);
+    var block = Path.Combine(dm.Dir, "stukken", "00000.wav.tmp");
+    Directory.CreateDirectory(block);
+    var dch = new Chunker(dm.AddChunk, 5, 10);
+    var dsp = Speech(12, 9);
+    for (int i = 0; i < dsp.Length; i += 3200) dch.Push(dsp[i..(i + 3200)]);
+    dch.Flush();
+    Check(dm.Snapshot().Unsaved == 2, "Redding: 2 stukken alleen in het geheugen");
+    var rescued = dm.RescueUnsaved();
+    Check(rescued != null && Directory.GetFiles(Path.Combine(rescued, "stukken"), "*.wav").Length == 2
+          && File.Exists(Path.Combine(rescued, "LEESMIJ.txt")) && dm.Snapshot().Unsaved == 0 && dm.RescueUnsaved() is null,
+          "Redding: audio veiliggesteld naast de instellingen, met uitleg: " + rescued);
+    Check(Util.ReadPcmFile(Path.Combine(rescued!, "stukken", "00001.wav")).Length > 0, "Redding: veiliggestelde audio is leesbaar");
+    Directory.Delete(block);
+    dm.Close();
+
+    // NT02b metagegevens: wav zonder (geldige) json is na het openen niet "klaar" maar opnieuw te verwerken
+    var mm = Recorded("Metagegevens", 12, 10);
+    await Idle(mm);
+    mm.Close();
+    File.Delete(Path.Combine(mm.Dir, "stukken", "00000.json"));
+    File.WriteAllText(Path.Combine(mm.Dir, "stukken", "00001.json"), "{ kapot");
+    var mo = Meeting.Open(mm.Dir);
+    var mc = mo.Snapshot().Chunks;
+    Check(mc.Count == 2 && mc.All(c => c.Status == "fout" && c.Error!.Contains("metagegevens")) && Math.Abs(mc[1].Start - mc[0].Dur) < 0.01,
+          "Ontbrekende of kapotte metagegevens: stuk opnieuw te verwerken, lengte uit de wav: " + string.Join(", ", mc.Select(c => c.Status)));
+    mo.Close();
+    var mr = Meeting.Open(mm.Dir, resume: true);
+    await Idle(mr);
+    Check(mr.Snapshot().Chunks.All(c => c.Status == "klaar" && c.Text != ""), "Met herstel: die stukken worden opnieuw getranscribeerd");
+    mr.Close();
+
+    // NT03 volledigheid: één deel afgekapt, één deel mislukt zonder live-tekst -> geen stilzwijgend volledig verslag
+    Config.Set("final_group_seconds", 5);
+    var am = Recorded("Volledigheid", 18, 11);
+    await Idle(am);
+    am.Close();
+    foreach (var j in Directory.GetFiles(Path.Combine(am.Dir, "stukken"), "*.json"))        // geen live-tekst als vangnet
+    {
+        var o = JsonNode.Parse(File.ReadAllText(j))!.AsObject();
+        o["tekst"] = "";
+        File.WriteAllText(j, o.ToJsonString());
+    }
+    var ao = Meeting.Open(am.Dir);
+    int call = 0;
+    Gemini.FakeResponse = (model, parts) => parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
+        ? Interlocked.Increment(ref call) switch
+          {
+              1 => ("An: begin van een lang deel", "MAX_TOKENS"),
+              2 => ("", "SAFETY"),
+              _ => ("Ben: gewoon deel.", "STOP"),
+          }
+        : null;
+    Config.Set("final_workers", 1);
+    ao.Finalize("samenvatting");
+    await Idle(ao);
+    Gemini.FakeResponse = null;
+    Config.Set("final_workers", 4);
+    var af = ao.Snapshot().Final;
+    var amd = ao.TranscriptMarkdown();
+    Check(af.Status == "klaar" && af.Progress.StartsWith("⚠ Klaar, maar onvolledig"), "Onvolledig is geen gewoon 'Klaar': " + af.Progress);
+    Check(amd.Contains(Meeting.IncompleteMark) && amd.Contains("*(afgekapt)*") && amd.Contains("[ontbreekt:") && ao.TranscriptWarning() is string tw && tw.Contains("afgekapt"),
+          "Transcriptie toont afgekapte en ontbrekende delen");
+    Check(ao.TranscriptText().Contains("Let op:") && ao.TranscriptText().Contains("[ontbreekt:"), "De waarschuwing gaat mee naar het verslag (TranscriptText)");
+    Check(ao.DocumentText("samenvatting").Contains("onvolledige transcriptie"), "Samenvatting meldt bovenaan dat de transcriptie onvolledig was");
+    ao.Close();
+    Config.Set("final_group_seconds", Config.Default("final_group_seconds")!);
+    string? se = null;
+    Gemini.FakeResponse = (_, _) => ("", "PROHIBITED_CONTENT");
+    try { await Gemini.Generate("m", new JsonArray(Gemini.Text("x"))); } catch (AiException e) { se = e.Message; }
+    Gemini.FakeResponse = (_, _) => ("", "STOP");
+    var emptyStop = await Gemini.Generate("m", new JsonArray(Gemini.Text("x")));
+    Gemini.FakeResponse = null;
+    Check(se?.Contains("PROHIBITED_CONTENT") == true && emptyStop == "", "Gemini: geweigerd antwoord is een fout, leeg met STOP mag (stilte)");
+
+    // NT04 quotum: 100 wachtende stukken, gedeelde pauze, beperkt aantal aanvragen, daarna alles verwerkt
+    Breaker.Reset();
+    Breaker.BaseDelay = TimeSpan.FromMilliseconds(400);
+    Breaker.MaxDelay = TimeSpan.FromSeconds(2);
+    Gemini.FakeQuota = true;
+    var big = new Meeting("Quotum 100", "An", "", null, false);
+    var bsp = Speech(1, 12);
+    for (int i = 0; i < 100; i++) big.AddChunk(i, i, bsp, false);
+    int r0 = Gemini.Requests;
+    await Task.Delay(4000);
+    int during = Gemini.Requests - r0;
+    Check(during <= 15, $"Quotum op: {during} aanvragen in 4 s voor 100 wachtende stukken (gedeelde pauze, één verkenner)");
+    Check(big.Snapshot().Quota && Breaker.PausedUntil("Gemini") != null, "Quotum op: gemeld en gepauzeerd");
+    Gemini.FakeQuota = false;
+    for (int i = 0; i < 300 && big.Snapshot().Pending > 0; i++) await Task.Delay(100);
+    Check(big.Snapshot().Chunks.All(c => c.Status == "klaar") && Breaker.PausedUntil("Gemini") is null,
+          $"Na herstel: alle 100 stukken verwerkt ({Gemini.Requests - r0} aanvragen in totaal)");
+    big.Close();
+    Breaker.Reset();
+
+    // NT07 acties: ongeldige JSON laat de lijst staan; dubbele id's en vreemde items breken niets
+    var acm = new Meeting("Actietest", "An", "", null, false);
+    var cur = new List<ActionItem> { new() { Wat = "oude actie", Wie = "An" }, new() { Wat = "overgenomen", Overgenomen = true, Id = "a1" } };
+    string? ae = null;
+    try { Actions.Merge(acm, cur, "Sorry, ik kan dat niet."); } catch (AiException e) { ae = e.Message; }
+    string? ae2 = null;
+    try { Actions.Merge(acm, cur, "{\"iets\": 1}"); } catch (AiException e) { ae2 = e.Message; }
+    Check(ae != null && ae2 != null, "Acties: antwoord zonder (bruikbare) JSON is een fout, geen lege lijst");
+    var merged = Actions.Merge(acm, cur, "{\"nieuw\": [\"tekst\", {\"soort\": \"actie\", \"wat\": \"nieuw\"}], " +
+                                         "\"opvolging\": [{\"id\": \"a1\", \"status\": \"afgerond\"}, {\"id\": \"a1\", \"status\": \"open\"}]}");
+    Check(merged.Count == 2 && merged.First(x => x.Id == "a1").Status == "afgerond" && merged.Any(x => x.Wat == "nieuw"),
+          "Acties: dubbele id's en vreemde items: " + string.Join(", ", merged.Select(x => x.Wat + "/" + x.Status)));
+    acm.SetActions(cur);
+    File.WriteAllText(Path.Combine(acm.Dir, "samenvatting.md"), "# x\n- An doet iets");
+    Gemini.FakeResponse = (_, p) => p.ToJsonString().Contains("actiepunten") ? ("geen json", "STOP") : null;
+    await acm.ExtractActions();
+    Gemini.FakeResponse = null;
+    var asnap = acm.Snapshot();
+    Check(asnap.Final.Status == "fout" && asnap.Final.Error!.Contains("vorige lijst is behouden") && acm.GetActions().Count == 2,
+          "Acties ophalen mislukt: melding en de vorige lijst blijft");
+    acm.Close();
+
+    // NT10 opname.wav wordt stap voor stap geschreven en klopt
+    var wm = Recorded("Opnamebestand", 12, 13);
+    await Idle(wm);
+    wm.Finalize();
+    await Idle(wm);
+    var owav = File.ReadAllBytes(Path.Combine(wm.Dir, "opname.wav"));
+    var total = wm.Snapshot().Chunks.Sum(c => Util.ReadPcmFile(Path.Combine(wm.Dir, "stukken", $"{c.Seq:00000}.wav")).Length);
+    Check(BitConverter.ToInt32(owav, 40) == total && BitConverter.ToInt32(owav, 4) == 36 + total && owav.Length == 44 + total
+          && Util.ReadWavPcm(owav).Length == total, $"opname.wav: kop en lengte kloppen ({total} bytes audio)");
+    wm.Close();
+}
+
 // 6. Claude-aanvraag zoals ze echt verstuurd wordt (naar een lokale nepserver)
 Environment.SetEnvironmentVariable("NOTULIST_FAKE", null);
 var listener = new HttpListener();
@@ -692,6 +883,10 @@ Console.WriteLine("\n10b. ChatGPT");
     string? qerr = null; bool isQuota = false;
     try { await ChatGpt.Write("x"); } catch (Exception e) { qerr = e.Message; isQuota = AiException.IsQuota(e); }
     Check(isQuota && qerr!.Contains("quota"), "ChatGPT: tegoed op wordt herkend: " + qerr);
+    string? paused = null;
+    try { await ChatGpt.Write("x"); } catch (Exception e) { paused = e.Message; }
+    Check(paused?.Contains("pauzeert") == true, "ChatGPT: na tegoed op gaat er even geen aanvraag meer weg (gedeelde pauze)");
+    Breaker.Reset();
     mode = "refusal";
     string? rerr = null;
     try { await ChatGpt.Write("x"); } catch (Exception e) { rerr = e.Message; }
@@ -770,6 +965,8 @@ Console.WriteLine("\n12. Updates");
     var zdir = Path.Combine(dir, "upd-src", "Notulist-9.9.9");
     Directory.CreateDirectory(zdir);
     File.WriteAllText(Path.Combine(zdir, "install.ps1"), "# test");
+    Directory.CreateDirectory(Path.Combine(zdir, "app"));
+    File.WriteAllText(Path.Combine(zdir, "app", "Notulist.exe"), "test");
     var zpath = Path.Combine(dir, "upd.zip");
     File.Delete(zpath);
     System.IO.Compression.ZipFile.CreateFromDirectory(Path.Combine(dir, "upd-src"), zpath);
@@ -806,6 +1003,10 @@ Console.WriteLine("\n12. Updates");
     try { await Updater.DownloadAsync(Updater.Parse(Rel("v9.9.9", new string('0', 64)))!); }
     catch (Exception e) { err = e.Message; }
     Check(err?.Contains("SHA-256") == true, "Updater.DownloadAsync: verkeerde SHA-256 geweigerd");
+    err = null;
+    try { await Updater.DownloadAsync(Updater.Parse(Rel("v9.9.9", ""))!); }
+    catch (Exception e) { err = e.Message; }
+    Check(err?.Contains("geen SHA-256") == true, "Updater.DownloadAsync: release zonder SHA-256 niet automatisch geïnstalleerd");
     err = null;
     try { await Updater.DownloadAsync(rel! with { ZipUrl = "https://example.com/x.zip" }); }
     catch (Exception e) { err = e.Message; }

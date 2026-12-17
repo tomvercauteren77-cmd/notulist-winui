@@ -57,7 +57,7 @@ if ($Uninstall) {
     }
     Write-Host 'Je vergaderingen in Documenten\Notulist en je instellingen (%LOCALAPPDATA%\Notulist) zijn NIET verwijderd.'
     if (-not $NoKey) {
-        foreach ($v in 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY') {
+        foreach ($v in 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY') {
             if ([Environment]::GetEnvironmentVariable($v, 'User')) {
                 $a = Read-Host "Ook de opgeslagen sleutel $v verwijderen? (j/N)"
                 if ($a -match '^[jJyY]') { [Environment]::SetEnvironmentVariable($v, $null, 'User'); Write-Host 'Sleutel verwijderd.' }
@@ -81,7 +81,10 @@ if ($WaitPid) {
     $p = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
     if ($p) {
         Write-Host 'Wachten tot Notulist gesloten is...'
-        if (-not $p.WaitForExit(120000)) { $p | Stop-Process -Force -ErrorAction SilentlyContinue }
+        # niet geforceerd afsluiten: dan kan lopend werk verloren gaan; de gebruiker beslist
+        while (-not $p.WaitForExit(120000)) {
+            Read-Host 'Notulist is na 2 minuten nog open. Rond je werk af, sluit Notulist en druk Enter (Ctrl+C breekt de update af)'
+        }
         Start-Sleep 1
     }
 }
@@ -91,10 +94,33 @@ if ($running) {
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep 1
 }
-if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
-New-Item -ItemType Directory -Force $InstallDir | Out-Null
-Copy-Item (Join-Path $here 'app\*') $InstallDir -Recurse -Force
-foreach ($f in 'install.ps1', 'uninstall.cmd', 'LEESMIJ.txt') { Copy-Item (Join-Path $here $f) $InstallDir -Force }
+# Eerst volledig naast de oude versie kopiëren en nakijken; pas dan wisselen. Mislukt er iets, dan blijft (of komt)
+# de vorige versie terug, zodat Notulist altijd startbaar blijft.
+$new = "$InstallDir.nieuw"
+$old = "$InstallDir.vorige"
+foreach ($d in $new, $old) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
+New-Item -ItemType Directory -Force $new | Out-Null
+Copy-Item (Join-Path $here 'app\*') $new -Recurse -Force
+foreach ($f in 'install.ps1', 'uninstall.cmd', 'LEESMIJ.txt') { Copy-Item (Join-Path $here $f) $new -Force }
+$want = (Get-ChildItem (Join-Path $here 'app') -Recurse -File).Count
+$got = (Get-ChildItem $new -Recurse -File | Where-Object { $_.DirectoryName -ne $new -or $_.Name -notin 'install.ps1', 'uninstall.cmd', 'LEESMIJ.txt' }).Count
+if (-not (Test-Path (Join-Path $new 'Notulist.exe')) -or $got -lt $want) {
+    Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
+    throw "Kopiëren onvolledig ($got van $want bestanden); de vorige versie blijft staan."
+}
+if (Test-Path $InstallDir) {
+    try { Rename-Item $InstallDir (Split-Path -Leaf $old) }
+    catch {
+        Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
+        throw "De huidige versie is nog in gebruik ($($_.Exception.Message)). Sluit Notulist en probeer opnieuw; er is niets gewijzigd."
+    }
+}
+try { Rename-Item $new (Split-Path -Leaf $InstallDir) }
+catch {
+    if (Test-Path $old) { Rename-Item $old (Split-Path -Leaf $InstallDir) }
+    throw "Vervangen mislukt ($_); de vorige versie is teruggezet."
+}
+if (Test-Path $old) { Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue }
 Write-Host ("{0} bestanden" -f (Get-ChildItem $InstallDir -Recurse -File).Count)
 
 # 2. Snelkoppelingen

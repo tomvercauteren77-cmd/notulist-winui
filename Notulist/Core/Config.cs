@@ -152,9 +152,15 @@ public static class Log
 
     public static string FilePath => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Config.Path)!, "notulist.log");
 
+    // vangnet: sleutelachtige tekst (Google, Anthropic, OpenAI, ?key=) nooit in het logboek, ook niet via een foutmelding
+    static readonly System.Text.RegularExpressions.Regex Secret = new(
+        @"AIza[0-9A-Za-z_\-]{20,}|sk-ant-[0-9A-Za-z_\-]{10,}|sk-(?:proj-)?[0-9A-Za-z_\-]{20,}|(?<=[?&]key=)[^&\s""]+|(?<=Bearer )[0-9A-Za-z_\-\.]{20,}",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+    public static string Mask(string s) => Secret.Replace(s, "[sleutel verborgen]");
+
     public static void Write(string msg)
     {
-        var line = DateTime.Now.ToString("HH:mm:ss ") + msg;
+        var line = DateTime.Now.ToString("HH:mm:ss ") + Mask(msg);
         System.Diagnostics.Debug.WriteLine(line);
         lock (L)
         {

@@ -246,6 +246,13 @@ public sealed partial class MainWindow : Window
         {
             var progress = new Progress<double>(f => SetStatus($"Update downloaden… {f:P0}"));
             var script = await Updater.DownloadAsync(r, progress);
+            // tijdens het downloaden kan er een vergadering begonnen zijn: dan niet afsluiten
+            if (_recording || _meeting is not null)
+            {
+                Log.Write("update: uitgesteld, er werd intussen een vergadering gestart");
+                SetStatus($"Notulist {r.Version} is gedownload; je krijgt de vraag opnieuw bij de volgende start.");
+                return false;
+            }
             Updater.StartInstall(script);
         }
         catch (Exception e)
@@ -422,6 +429,11 @@ public sealed partial class MainWindow : Window
         try
         {
             var m = Meeting.Open(dir);
+            if (!await LeaveMeeting())
+            {
+                m.Close();
+                return;
+            }
             LoadMeetingIntoUi(m, resume: false);
             SetStatus($"Geopend: {m.Title}");
         }
@@ -445,6 +457,7 @@ public sealed partial class MainWindow : Window
                 LoadSeriesList();
                 LoadScoped();
             }
+            if (_meeting != null && !ReferenceEquals(_meeting, m)) _meeting.Close();
             _meeting = m;
             TitleBox.Text = m.Title;
             if (m.OwnName != "") OwnNameBox.Text = m.OwnName;
@@ -606,6 +619,17 @@ public sealed partial class MainWindow : Window
         if (_loading || SeriesBox.SelectedItem is not string s) return;
         var name = s == NoSeries ? "" : s;
         if (name == Series.Current) return;
+        if (!SecureAudio(out var rescued))
+        {
+            // audio staat nog alleen in het geheugen: niet wisselen, anders raakt de vergadering (en de audio) uit beeld
+            _loading = true;
+            SeriesBox.SelectedItem = Series.Current == "" ? NoSeries : Series.Current;
+            _loading = false;
+            _ = Info("Notulist", "Een deel van de audio staat nog niet op schijf en kon ook niet elders veiliggesteld worden. " +
+                                 "Maak ruimte vrij of controleer de map; daarna kun je van reeks wisselen.");
+            return;
+        }
+        if (rescued != null) _ = Info("Audio veiliggesteld", rescued);
         // na een afgewerkte vergadering: andere reeks = nieuwe vergadering (de vorige blijft bewaard, zie Vergadering openen)
         var fresh = LeaveFinishedMeeting();
         Series.Current = name;
@@ -615,6 +639,48 @@ public sealed partial class MainWindow : Window
         SetStatus((fresh ? "Nieuwe vergadering · " : "") +
                   (name == "" ? "Geen reeks: algemene deelnemers en woordenlijst"
                               : $"Reeks {name}" + (Series.LastMeetingDir(name) != null ? $": vorig verslag klaargezet, {open} open actie(s)" : ": nog geen vorige vergadering")));
+    }
+
+    /// <summary>
+    /// Eén controle voor elke overgang naar een andere vergadering (nieuw, openen, reeks wisselen, bestand inlezen):
+    /// audio die nog alleen in het geheugen staat, eerst op schijf zetten, of anders elders veiligstellen. Lukt geen van
+    /// beide, dan false: de vergadering blijft open, er gaat niets verloren.
+    /// </summary>
+    bool SecureAudio(out string? note)
+    {
+        note = null;
+        var m = _meeting;
+        if (m is null || m.SaveUnsaved() == 0) return true;
+        try
+        {
+            var dir = m.RescueUnsaved();
+            note = $"Een deel van de audio kon niet in de map van de vergadering bewaard worden. Het is veiliggesteld in\n{dir}\n\n" +
+                   "Zie LEESMIJ.txt in die map om het terug bij de vergadering te zetten.";
+            return true;
+        }
+        catch (Exception e)
+        {
+            Log.Write("audio veiligstellen mislukt: " + e.Message);
+            return false;
+        }
+    }
+
+    /// <summary>De huidige vergadering verlaten (na <see cref="SecureAudio"/>) en haar live-verwerking stoppen.</summary>
+    async Task<bool> LeaveMeeting()
+    {
+        if (_meeting is null) return true;
+        string? note;
+        while (!SecureAudio(out note))
+        {
+            var s = _meeting.Snapshot();
+            if (!await Ask("Notulist", $"{s.Unsaved} stuk(ken) audio staan nog niet op schijf ({s.DiskError}) en konden ook niet elders " +
+                                      "veiliggesteld worden.\n\nMaak ruimte vrij of controleer de map en probeer opnieuw. Tot dan blijft deze " +
+                                      "vergadering open, zodat de audio niet verloren gaat.", "Opnieuw proberen", "Annuleren"))
+                return false;
+        }
+        if (note != null) await Info("Audio veiliggesteld", note);
+        _meeting.Close();
+        return true;
     }
 
     /// <summary>Reeks wisselen mag zonder vergadering, of na een afgewerkte vergadering die niet meer verwerkt wordt.</summary>
@@ -1232,7 +1298,11 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     if (sys.Start() > 0) _system = sys;
-                    else sysNote = "Geen afspeelapparaat gevonden: alleen de microfoon wordt opgenomen.";
+                    else
+                    {
+                        sys.Dispose();          // anders blijft ze op de achtergrond naar apparaten zoeken
+                        sysNote = "Geen afspeelapparaat gevonden: alleen de microfoon wordt opgenomen.";
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1313,6 +1383,7 @@ public sealed partial class MainWindow : Window
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
         var f = await picker.PickSingleFileAsync();
         if (f is null) return;
+        if (!await LeaveMeeting()) return;
         _meeting = null;
         NewMeetingObj(TitleBox.Text.Trim() != "" ? TitleBox.Text : Path.GetFileNameWithoutExtension(f.Path));
         _stopped = true;
@@ -1385,6 +1456,7 @@ public sealed partial class MainWindow : Window
     {
         if (_meeting is { Busy: true } && !await Ask("Notulist", "De verwerking loopt nog. Toch een nieuwe vergadering beginnen?"))
             return;
+        if (!await LeaveMeeting()) return;
         ResetForNewMeeting();
     }
 
@@ -1392,6 +1464,7 @@ public sealed partial class MainWindow : Window
     {
         SaveActionsNow();
         _player.Stop();
+        _meeting?.Close();
         _meeting = null;
         _chunker = null;
         _stopped = false;
@@ -1527,6 +1600,11 @@ public sealed partial class MainWindow : Window
         {
             SetFinal("⚠ Verwerking mislukt: " + f.Error);
             SetStatus("⚠ Verwerking mislukt");
+        }
+        else if (f.Status == "klaar" && f.Progress.StartsWith("⚠"))
+        {
+            SetFinal($"{f.Progress} Bewaard in de map {Path.GetFileName(m.Dir)}.");
+            SetStatus("⚠ Klaar, maar onvolledig");
         }
         else if (f.Status == "klaar")
         {
@@ -1990,7 +2068,8 @@ public sealed partial class MainWindow : Window
         _actions = m.GetActions();
         _actionsSeen = m.Snapshot().ActionsVersion;
         RebuildActions();
-        SetStatus($"✓ {_actions.Count} acties en beslissingen");
+        var f = m.Snapshot().Final;
+        SetStatus(f.Status == "fout" ? "⚠ " + f.Error : $"✓ {_actions.Count} acties en beslissingen");
     }
     async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {

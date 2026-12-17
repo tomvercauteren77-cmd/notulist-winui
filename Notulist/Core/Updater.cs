@@ -81,12 +81,19 @@ public static class Updater
     public static async Task<string> DownloadAsync(Release r, IProgress<double>? progress = null, CancellationToken ct = default)
     {
         if (!Uri.TryCreate(r.ZipUrl, UriKind.Absolute, out var uri) ||
-            !(uri.Scheme == "https" && uri.Host is "github.com" or "objects.githubusercontent.com" ||
+            !(uri.Scheme == "https" && uri.Host is "github.com" or "objects.githubusercontent.com" or "release-assets.githubusercontent.com" ||
               Keys.ProcessOnly && uri.IsLoopback))
             throw new InvalidOperationException("Onverwacht downloadadres: " + r.ZipUrl);
-        var root = Path.Combine(Path.GetTempPath(), "Notulist-update");
-        if (Directory.Exists(root)) Directory.Delete(root, true);
+        // zonder controlegetal geen automatische installatie: dan kan niet nagegaan worden dat de download klopt
+        if (r.Sha256 is not { Length: 64 })
+            throw new InvalidOperationException("Deze release heeft geen SHA-256-controlegetal; Notulist installeert ze niet automatisch. " +
+                                                "Download ze eventueel zelf van GitHub.");
+        // eigen map per download: twee pogingen (of twee vensters) zitten elkaar niet in de weg
+        var root = Path.Combine(Path.GetTempPath(), "Notulist-update-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(root);
+        foreach (var old in Directory.GetDirectories(Path.GetTempPath(), "Notulist-update*"))
+            if (old != root && (DateTime.Now - Directory.GetCreationTime(old)).TotalDays > 1)
+                try { Directory.Delete(old, true); } catch { }
         var zip = Path.Combine(root, $"Notulist-{r.Version}.zip");
         using (var resp = await Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct))
         {
@@ -106,7 +113,6 @@ public static class Updater
         }
         var size = new FileInfo(zip).Length;
         if (r.Size > 0 && size != r.Size) throw new InvalidOperationException($"Download onvolledig ({size} van {r.Size} bytes).");
-        if (r.Sha256 != null)
         {
             await using var fs = File.OpenRead(zip);
             var hash = Convert.ToHexString(await SHA256.HashDataAsync(fs, ct)).ToLowerInvariant();
@@ -116,7 +122,12 @@ public static class Updater
         ZipFile.ExtractToDirectory(zip, dir);
         var script = Directory.GetFiles(dir, "install.ps1", SearchOption.AllDirectories).FirstOrDefault()
                      ?? throw new InvalidOperationException("Geen install.ps1 in de download.");
-        Log.Write($"update {r.Tag}: gedownload en nagekeken ({size} bytes{(r.Sha256 != null ? ", SHA-256 klopt" : "")})");
+        // het hele pakket nakijken voor er iets vervangen wordt: programma aanwezig en van de verwachte versie
+        var exe = Path.Combine(Path.GetDirectoryName(script)!, "app", "Notulist.exe");
+        if (!File.Exists(exe)) throw new InvalidOperationException("Onvolledige download: app\\Notulist.exe ontbreekt.");
+        if (ParseTag(FileVersionInfo.GetVersionInfo(exe).ProductVersion?.Split('+')[0] ?? "") is { } got && got != r.Version)
+            throw new InvalidOperationException($"De download bevat versie {got} in plaats van {r.Version}.");
+        Log.Write($"update {r.Tag}: gedownload en nagekeken ({size} bytes, SHA-256 klopt)");
         return script;
     }
 

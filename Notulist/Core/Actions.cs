@@ -132,11 +132,21 @@ public static class Actions
 
     public static List<ActionItem> Merge(Meeting m, List<ActionItem> current, string json)
     {
+        // Eerst nakijken, dan pas vervangen: een antwoord zonder geldige JSON, of zonder de lijsten "nieuw" en
+        // "opvolging", is een fout. Anders zou een mislukte aanvraag de bestaande acties stilzwijgend wissen.
         var mt = Regex.Match(json, @"\{.*\}", RegexOptions.Singleline);
-        var d = JsonNode.Parse(mt.Success ? mt.Value : "{}") ?? new JsonObject();
+        JsonNode? d;
+        try { d = mt.Success ? JsonNode.Parse(mt.Value) : null; }
+        catch (Exception e) { throw new AiException("Acties: het antwoord is geen geldige JSON (" + e.Message + ")."); }
+        if (d is not JsonObject o || o["nieuw"] is not JsonArray && o["opvolging"] is not JsonArray)
+            throw new AiException("Acties: het antwoord bevat geen lijst met acties.");
+        if (o["nieuw"] is not (null or JsonArray) || o["opvolging"] is not (null or JsonArray))
+            throw new AiException("Acties: het antwoord heeft een onverwachte vorm.");
         var result = new List<ActionItem>();
-        var updates = (d["opvolging"] as JsonArray ?? new JsonArray()).Where(x => x != null)
-            .ToDictionary(x => x!["id"]?.ToString() ?? "", x => x!, StringComparer.Ordinal);
+        // dubbele id's in de opvolging: de eerste telt
+        var updates = (d["opvolging"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
+            .GroupBy(x => x["id"]?.ToString() ?? "", StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (JsonNode)g.First(), StringComparer.Ordinal);
         foreach (var c in current.Where(x => x.Overgenomen))
         {
             var c2 = c.Copy();
@@ -154,7 +164,7 @@ public static class Actions
         var seen = kept.Select(x => Key(x.Wat)).ToHashSet();
         foreach (var n in d["nieuw"] as JsonArray ?? new JsonArray())
         {
-            if (n is null) continue;
+            if (n is not JsonObject) continue;
             var a = ActionItem.FromJson(n);
             if (a.Wat == "" || !seen.Add(Key(a.Wat))) continue;
             a.Sinds = m.Created.ToString("dd-MM-yyyy");

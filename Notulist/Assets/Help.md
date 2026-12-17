@@ -151,6 +151,9 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 - **Gemini-tegoed op**: de melding zegt dan *tegoed of quotum op*. Vul aan op aistudio.google.com (Billing). De opname loopt door; de wachtende stukken worden daarna vanzelf verwerkt.
 - **Geen of een verkeerde API-sleutel**: open Instellingen, plak de sleutel en klik **Testen**.
 - **Mislukte stukken opnieuw**: verschijnt als een stuk niet verwerkt kon worden; klik erop om het opnieuw te proberen.
+- **Klaar, maar onvolledig**: een deel van de transcriptie lukte niet, werd afgekapt of kon alleen als live-tekst. Bovenaan transcriptie.md en het verslag staat dan **Let op:** met de tijden van die delen. Kies *Opnieuw transcriberen* om het nog eens te proberen. Ook als de acties niet opgehaald konden worden, zie je dat hier; de vorige lijst blijft dan staan.
+- **Tegoed of quotum op**: Notulist pauzeert dan alle aanvragen naar die dienst (eerst 30 s, daarna langer, tot 10 minuten) en probeert het met één aanvraag opnieuw. Zo blijft er geen stroom van mislukte aanvragen lopen; de wachtende stukken worden daarna vanzelf verwerkt.
+- **Audio veiliggesteld**: kon audio niet in de map van de vergadering bewaard worden (schijf vol, map onbereikbaar) en open je een andere vergadering, dan zet Notulist die audio in %LOCALAPPDATA%\Notulist\gered\. Een LEESMIJ.txt daar legt uit hoe je ze terugzet. Lukt ook dat niet, dan blijft de vergadering open tot het probleem opgelost is.
 - **Sprekernamen kloppen niet**: vink de juiste aanwezigen aan, gebruik bij online vergaderingen *Jouw naam*, en gebruik *Sprekers hernoemen…*.
 - **Woorden fout geschreven**: zet ze in de woordenlijst; daarna *Opnieuw transcriberen* of het verslag opnieuw maken.
 
@@ -182,6 +185,14 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 Liep er iets mis? Notulist probeert verder te werken en meldt "Er liep iets mis" in de statusbalk. In het logboek staat dan een blok **ONVERWACHTE FOUT** met de fout en je laatste handelingen (welke knoppen en tabbladen, geen ingetypte tekst). Stuur dat blok mee als je het probleem meldt.
 
 ## Privacy en kosten
+
+| Wat | Waar het naartoe gaat |
+|---|---|
+| Audio, namen van aanwezigen, woordenlijst, stemvoorbeelden (alleen als *Stemvoorbeelden gebruiken* aan staat) | Google Gemini (transcriptie) |
+| Transcriptie, agenda, eigen notities, vorig verslag, open acties | De gekozen schrijver: Gemini, Anthropic (Claude) of OpenAI (ChatGPT) |
+| Transcriptie tot nu toe (assistent) | Anthropic of OpenAI, alleen als de assistent aan staat of je Nu vragen kiest |
+| Opname, transcriptie, verslagen, stemvoorbeelden | Alleen lokaal, in de map van de vergadering (Documenten\Notulist, of de map uit Instellingen). Wordt die map gesynchroniseerd (OneDrive), dan ook daar. |
+| API-sleutels | Windows-omgevingsvariabelen van jouw gebruiker; nooit in het logboek of in een bestand van Notulist |
 
 - De audio gaat naar Google Gemini. Zet facturering aan op je Google-project: in het gratis abonnement gebruikt Google je audio om zijn producten te verbeteren. Ga na of het beleid van je werkgever dit toelaat.
 - Schrijft Claude het verslag, of staat de assistent aan, dan gaat de tekst (geen audio) naar Anthropic, dat API-gegevens niet gebruikt om modellen te trainen.

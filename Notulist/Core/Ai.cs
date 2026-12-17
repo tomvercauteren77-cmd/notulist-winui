@@ -66,6 +66,84 @@ public class AiException(string message, bool transient = false, bool setup = fa
         e is AiException { Setup: true } || e.InnerException is { } i && IsSetup(i);
 }
 
+/// <summary>
+/// Gedeelde pauze per AI-dienst (circuit breaker). Is het tegoed of quotum op, dan stuurt niemand nog aanvragen naar
+/// die dienst tot de pauze voorbij is: niet elk stuk, elke eindgroep en de controle afzonderlijk. Daarna mag precies één
+/// verkennende aanvraag door; lukt die, dan is de pauze opgeheven, anders wordt ze langer (tot 10 minuten). Een
+/// wachttijd die de dienst zelf opgeeft (Retry-After, retryDelay) gaat voor.
+/// </summary>
+public static class Breaker
+{
+    /// <summary>Eerste pauze; tests zetten dit korter.</summary>
+    public static TimeSpan BaseDelay = TimeSpan.FromSeconds(30);
+    public static TimeSpan MaxDelay = TimeSpan.FromMinutes(10);
+
+    record State(DateTime Until, int Fails, bool Probing);
+    static readonly Dictionary<string, State> S = new();
+    static readonly object L = new();
+
+    /// <summary>Tot wanneer deze dienst gepauzeerd is, of null.</summary>
+    public static DateTime? PausedUntil(string service)
+    {
+        lock (L) return S.TryGetValue(service, out var s) ? s.Until : null;
+    }
+
+    /// <summary>Mag er een aanvraag naar deze dienst? Zo niet: een AiException (tijdelijk, quotum) zonder iets te versturen.</summary>
+    public static void Enter(string service)
+    {
+        lock (L)
+        {
+            if (!S.TryGetValue(service, out var s)) return;
+            var now = DateTime.Now;
+            if (now >= s.Until && !s.Probing)
+            {
+                S[service] = s with { Probing = true, Until = now + BaseDelay };    // één verkenner; de rest wacht op hem
+                Log.Write($"{service}: pauze voorbij, één proefaanvraag");
+                return;
+            }
+            throw new AiException($"{service}: tegoed of quotum op; Notulist pauzeert de aanvragen tot {s.Until:HH:mm:ss}",
+                                  transient: true, quota: true);
+        }
+    }
+
+    public static void Success(string service)
+    {
+        lock (L)
+            if (S.Remove(service)) Log.Write($"{service}: aanvragen lukken weer, pauze opgeheven");
+    }
+
+    /// <param name="retryAfter">wachttijd die de dienst zelf opgaf, of null</param>
+    public static void Quota(string service, TimeSpan? retryAfter = null)
+    {
+        lock (L)
+        {
+            int fails = S.TryGetValue(service, out var s) ? s.Fails + 1 : 1;
+            var wait = TimeSpan.FromTicks(Math.Min(MaxDelay.Ticks, BaseDelay.Ticks * (1L << Math.Min(fails - 1, 10))));
+            if (retryAfter is { } ra && ra > wait) wait = ra > MaxDelay ? MaxDelay : ra;
+            S[service] = new State(DateTime.Now + wait, fails, false);
+            Log.Write($"{service}: tegoed of quotum op - pauze van {wait.TotalSeconds:0} s voor alle aanvragen");
+        }
+    }
+
+    /// <summary>Wachttijd uit een foutantwoord: Retry-After-kop of Gemini's "retryDelay": "30s".</summary>
+    public static TimeSpan? RetryAfter(HttpResponseMessage? resp, string body)
+    {
+        if (resp?.Headers.RetryAfter is { } ra)
+        {
+            if (ra.Delta is { } d) return d;
+            if (ra.Date is { } dt) return dt - DateTimeOffset.Now;
+        }
+        var m = System.Text.RegularExpressions.Regex.Match(body, @"""retryDelay""\s*:\s*""(\d+(?:\.\d+)?)s""");
+        return m.Success ? TimeSpan.FromSeconds(double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)) : null;
+    }
+
+    /// <summary>Alleen voor tests.</summary>
+    public static void Reset()
+    {
+        lock (L) S.Clear();
+    }
+}
+
 /// <summary>Google Gemini via REST (generateContent).</summary>
 public static class Gemini
 {
@@ -83,20 +161,45 @@ public static class Gemini
     public static JsonObject Audio(byte[] wav) =>
         new() { ["inlineData"] = new JsonObject { ["mimeType"] = "audio/wav", ["data"] = Convert.ToBase64String(wav) } };
 
+    /// <summary>Alleen voor tests (testmodus): eigen antwoord per aanvraag (tekst, finishReason), of null voor het gewone.</summary>
+    public static Func<string, JsonArray, (string Text, string Finish)?>? FakeResponse;
+    /// <summary>Aantal aanvragen dat echt vertrok (ook in testmodus); niet geteld: wat de gedeelde pauze tegenhield.</summary>
+    public static int Requests;
+
+    const string Service = "Gemini";
+
+    /// <summary>
+    /// Tekst van Gemini. Een afgekapt antwoord (MAX_TOKENS) komt terug zoals het is; wie moet weten of het volledig is,
+    /// gebruikt <see cref="GenerateFull"/>. Geen tekst door een filter of een andere reden: AiException.
+    /// </summary>
     public static async Task<string> Generate(string model, JsonArray parts, double temperature = 0, int? thinking = null,
+                                              int timeoutSec = 240, int maxTokens = 8192, int attempts = 4,
+                                              CancellationToken ct = default, bool json = false, string? fake = null) =>
+        (await GenerateFull(model, parts, temperature, thinking, timeoutSec, maxTokens, attempts, ct, json, fake)).Text;
+
+    /// <summary>Als <see cref="Generate"/>, met de finishReason (STOP, MAX_TOKENS, ...).</summary>
+    public static async Task<(string Text, string Finish)> GenerateFull(string model, JsonArray parts, double temperature = 0, int? thinking = null,
                                               int timeoutSec = 240, int maxTokens = 8192, int attempts = 4,
                                               CancellationToken ct = default, bool json = false, string? fake = null)
     {
+        Breaker.Enter(Service);
         if (Fake)
         {
+            Interlocked.Increment(ref Requests);
             await Task.Delay(300, ct);
             if (FakeOffline) throw new AiException("Netwerkfout of time-out: (testmodus, offline)", true);
-            if (FakeQuota) throw new AiException("HTTP 402 RESOURCE_EXHAUSTED: (testmodus) prepayment credits are depleted", true, quota: true);
+            if (FakeQuota)
+            {
+                Breaker.Quota(Service);
+                throw new AiException("HTTP 402 RESOURCE_EXHAUSTED: (testmodus) prepayment credits are depleted", true, quota: true);
+            }
             if (FakeBadKey) throw new AiException("HTTP 400: API key not valid (testmodus)", setup: true);
-            if (fake != null) return fake;
-            return parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
+            Breaker.Success(Service);
+            if (FakeResponse?.Invoke(model, parts) is { } r) return Finish(model, r.Text, r.Finish);
+            if (fake != null) return (fake, "STOP");
+            return (parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
                 ? "Onbekend: (testmodus) tekst."
-                : "### Kernpunten\n- (testmodus)";
+                : "### Kernpunten\n- (testmodus)", "STOP");
         }
         var key = Keys.Gemini ?? throw new AiException("Geen Gemini API-sleutel. Vul hem in bij Instellingen.", setup: true);
         bool transient = false;
@@ -122,20 +225,27 @@ public static class Gemini
             cts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
             try
             {
+                Interlocked.Increment(ref Requests);
                 using var resp = await Http.SendAsync(req, cts.Token);
                 var txt = await resp.Content.ReadAsStringAsync(cts.Token);
                 if (!resp.IsSuccessStatusCode)
                 {
                     var code = (int)resp.StatusCode;
                     last = AiException.Describe(code, txt);
-                    // tegoed of quotum op: meteen melden; wie ons aanroept, probeert het later (en trager) opnieuw
-                    if (AiException.QuotaBody(code, txt)) throw new AiException(last, transient: true, quota: true);
+                    // tegoed of quotum op: alle aanvragen naar Gemini pauzeren (gedeelde pauze), en meteen melden
+                    if (AiException.QuotaBody(code, txt))
+                    {
+                        Breaker.Quota(Service, Breaker.RetryAfter(resp, txt));
+                        throw new AiException(last, transient: true, quota: true);
+                    }
                     transient = resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError
                             or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
                     if (retry && transient)
                     {
-                        Log.Write($"{model}: {Trunc(last, 120)} - nieuwe poging");
-                        await Task.Delay(TimeSpan.FromSeconds(3 * (attempt + 1) * (attempt + 1)), ct);
+                        var wait = Breaker.RetryAfter(resp, txt) is { } ra && ra < TimeSpan.FromMinutes(2) && ra > TimeSpan.Zero
+                            ? ra : TimeSpan.FromSeconds(3 * (attempt + 1) * (attempt + 1));
+                        Log.Write($"{model}: {Trunc(last, 120)} - nieuwe poging over {wait.TotalSeconds:0} s");
+                        await Task.Delay(wait, ct);
                         continue;
                     }
                     // ongeldige sleutel (400 API_KEY_INVALID), geen toegang (401/403) of onbekend model (404)
@@ -144,6 +254,7 @@ public static class Gemini
                                 (txt.Contains("API_KEY_INVALID") || txt.Contains("API key not valid", StringComparison.OrdinalIgnoreCase));
                     throw new AiException(last, transient, setup);
                 }
+                Breaker.Success(Service);
                 var data = JsonNode.Parse(txt)!;
                 var cand = data["candidates"]?[0]
                            ?? throw new AiException($"Geen antwoord van {model}: {Trunc(data["promptFeedback"]?.ToJsonString() ?? txt, 300)}");
@@ -151,9 +262,7 @@ public static class Gemini
                 foreach (var p in cand["content"]?["parts"]?.AsArray() ?? new JsonArray())
                     if (p?["thought"]?.GetValue<bool>() != true)
                         sb.Append(p?["text"]?.GetValue<string>() ?? "");
-                if (cand["finishReason"]?.GetValue<string>() == "MAX_TOKENS")
-                    Log.Write($"{model}: antwoord afgekapt, herhalingen verwijderd");
-                return Util.Dedupe(sb.ToString().Trim());
+                return Finish(model, sb.ToString(), cand["finishReason"]?.GetValue<string>() ?? "STOP");
             }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
             {
@@ -165,6 +274,24 @@ public static class Gemini
             }
         }
         throw new AiException(last, transient);
+    }
+
+    /// <summary>
+    /// Antwoord nakijken: STOP is in orde (ook zonder tekst: een stil stuk), MAX_TOKENS geeft de afgekapte tekst terug,
+    /// elke andere reden (SAFETY, RECITATION, PROHIBITED_CONTENT, OTHER, ...) is een fout: daar ontbreekt tekst.
+    /// </summary>
+    static (string Text, string Finish) Finish(string model, string text, string finish)
+    {
+        text = text.Trim();
+        if (finish == "MAX_TOKENS")
+        {
+            Log.Write($"{model}: antwoord afgekapt (MAX_TOKENS), herhalingen verwijderd");
+            return (Util.Dedupe(text), finish);
+        }
+        if (finish is not ("STOP" or "FINISH_REASON_UNSPECIFIED" or ""))
+            throw new AiException($"{model} gaf geen volledig antwoord (finishReason {finish})" +
+                                  (text == "" ? "" : $"; {text.Length} tekens ontvangen"));
+        return (Util.Dedupe(text), "STOP");
     }
 
     static string Trunc(string s, int n) => s.Length <= n ? s : s[..n];
@@ -235,6 +362,7 @@ public static class Claude
             return fake;
         }
         if (Unavailable() is string reason) throw new AiException(reason, setup: true);
+        Breaker.Enter(Service);
         var client = new AnthropicClient { ApiKey = Keys.Anthropic!, MaxRetries = 4, Timeout = TimeSpan.FromMinutes(15) };
         var p = new MessageCreateParams
         {
@@ -267,20 +395,50 @@ public static class Claude
                 }
             }
         }
-        catch (AnthropicApiException e)
-        {
-            throw new AiException($"Claude: {e.Message}");
-        }
+        catch (AnthropicException e) { throw Classify(e); }
         catch (HttpRequestException e)
         {
             throw new AiException("Claude: netwerkfout of time-out: " + e.Message, true);
         }
+        Breaker.Success(Service);
         if (stop is not null && stop.Contains("refusal", StringComparison.OrdinalIgnoreCase))
             throw new AiException("Claude weigerde dit document te schrijven.");
-        if (stop is not null && stop.Contains("max_tokens", StringComparison.OrdinalIgnoreCase))
-            Log.Write($"{model}: antwoord afgekapt (max_tokens)");
         Log.Write($"{model}: {inTok} tokens in, {outTok} uit");
+        if (sb.ToString().Trim() == "") throw new AiException("Claude gaf een leeg antwoord.");
+        if (stop is not null && stop.Contains("max_tokens", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Write($"{model}: antwoord afgekapt (max_tokens)");
+            return sb.ToString().Trim() + Truncated;
+        }
         return sb.ToString().Trim();
+    }
+
+    const string Service = "Claude";
+
+    /// <summary>Zin die achter een afgekapt document komt, zodat het niet als volledig doorgaat.</summary>
+    public const string Truncated = "\n\n> **Let op:** dit antwoord is afgekapt (maximale lengte bereikt); het document is mogelijk onvolledig.";
+
+    /// <summary>
+    /// SDK-fouten indelen zoals bij Gemini: tegoed op (402, \"credit balance\"), tijdelijk (429, 5xx, overbelast, netwerk),
+    /// instellingen (sleutel, toegang, onbekend model) of blijvend.
+    /// </summary>
+    public static AiException Classify(AnthropicException e)
+    {
+        var msg = "Claude: " + e.Message;
+        bool credit = e.Message.Contains("credit balance", StringComparison.OrdinalIgnoreCase) ||
+                      e.Message.Contains("billing", StringComparison.OrdinalIgnoreCase);
+        if (e is AnthropicPaymentRequiredException || credit)
+        {
+            Breaker.Quota(Service);
+            return new AiException(msg, transient: true, quota: true);
+        }
+        return e switch
+        {
+            AnthropicUnauthorizedException or AnthropicForbiddenException or AnthropicNotFoundException => new AiException(msg, setup: true),
+            AnthropicRateLimitException or Anthropic5xxException or AnthropicRequestTimeoutException or AnthropicIOException
+                => new AiException(msg, transient: true),
+            _ => new AiException(msg),
+        };
     }
 
     static Effort EffortFrom(string s) => s switch
@@ -355,6 +513,7 @@ public static class ChatGpt
         }
         var key = Keys.OpenAI ?? (Gemini.Fake ? "test" : null);
         if (key is null) throw new AiException(Unavailable()!, setup: true);
+        Breaker.Enter("ChatGPT");
         var body = new JsonObject
         {
             ["model"] = model,
@@ -389,6 +548,7 @@ public static class ChatGpt
                 {
                     var err = await resp.Content.ReadAsStringAsync(ct);
                     var quota = code == 402 || code == 429 && err.Contains("quota", StringComparison.OrdinalIgnoreCase);
+                    if (quota) Breaker.Quota("ChatGPT", Breaker.RetryAfter(resp, err));
                     if ((code == 429 && !quota || code >= 500) && attempt < 3)
                     {
                         Log.Write($"{model}: HTTP {code} - nieuwe poging");
@@ -440,12 +600,18 @@ public static class ChatGpt
             }
             break;
         }
+        Breaker.Success("ChatGPT");
         if (error != null) throw new AiException("ChatGPT: " + error);
         if (sb.Length == 0 && refusal.Length > 0 || reason == "content_filter")
             throw new AiException("ChatGPT weigerde dit document te schrijven." + (refusal.Length > 0 ? " " + refusal : ""));
-        if (reason == "max_output_tokens") Log.Write($"{model}: antwoord afgekapt (max_output_tokens)");
         if (status == "failed") throw new AiException("ChatGPT: de aanvraag mislukte.", true);
         Log.Write($"{model}: {inTok} tokens in, {outTok} uit");
+        if (sb.ToString().Trim() == "") throw new AiException("ChatGPT gaf een leeg antwoord" + (reason != null ? $" ({reason})" : "") + ".");
+        if (reason == "max_output_tokens")
+        {
+            Log.Write($"{model}: antwoord afgekapt (max_output_tokens)");
+            return sb.ToString().Trim() + Claude.Truncated;
+        }
         return sb.ToString().Trim();
     }
 }

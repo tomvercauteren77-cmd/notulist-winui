@@ -26,6 +26,22 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Nieuw in 2.10: betrouwbaarheid (technische review)
+
+- **Vergadering wisselen** (nieuw, openen, reeks, bestand inlezen): de live-verwerking van de vorige vergadering stopt
+  echt (geen achtergrondtaken meer die blijven lopen). Audio die nog niet op schijf stond, wordt eerst bewaard of
+  anders veiliggesteld in `%LOCALAPPDATA%\Notulist\gered\`; lukt geen van beide, dan blijft de vergadering open.
+- **Volledigheid**: afgekapte, geweigerde of lege AI-antwoorden tellen niet meer als gelukt. Transcriptie en verslag
+  krijgen bovenaan een **Let op:**-regel met de betrokken tijden, en de status is "Klaar, maar onvolledig".
+- **Quotum of tegoed op**: één gedeelde pauze per dienst (Gemini, Claude, ChatGPT) met één proefaanvraag, en
+  `Retry-After` wordt gerespecteerd. Claude-fouten worden per soort herkend (tegoed, sleutel, tijdelijk).
+- **Acties**: een onbruikbaar antwoord laat de bestaande lijst staan en wordt gemeld.
+- **Stukken zonder metagegevens** worden niet langer als "klaar" geopend, maar opnieuw verwerkt.
+- **Update**: alleen met SHA-256-controle, in een eigen tijdelijke map, met nagekeken pakket; niet als er intussen
+  een vergadering loopt. De installatie kopieert eerst naast de oude versie en zet die terug als iets mislukt.
+- opname.wav wordt stap voor stap geschreven (niet meer volledig in het geheugen), het logboek verbergt
+  sleutelachtige tekst, en Help beschrijft welke gegevens naar welke dienst gaan.
+
 ## Nieuw in 2.10: ChatGPT als alternatief voor Claude
 
 - **Schrijver**: naast Gemini en Claude kan ook **ChatGPT** (OpenAI) de samenvatting of het verslag schrijven

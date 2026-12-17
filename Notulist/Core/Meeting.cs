@@ -102,10 +102,53 @@ public class Meeting
         SaveInfo();
     }
 
+    // ------------------------------------------------------------------ levenscyclus
+    // Elke vergadering heeft eigen live-workers. Wie een andere vergadering opent of een nieuwe begint, roept Close():
+    // de workers stoppen, geplande nieuwe pogingen vervallen en lopende aanvragen worden afgebroken. Een eindverwerking
+    // die de gebruiker bewust laat doorlopen (Toch openen?) wordt niet afgebroken, maar stuurt na afloop niets meer.
+    readonly CancellationTokenSource _life = new();
+    static int _liveThreads;
+
+    /// <summary>Aantal live-workers dat nu loopt, over alle vergaderingen (voor tests en het logboek).</summary>
+    public static int LiveThreads => Volatile.Read(ref _liveThreads);
+
+    public bool Closed => _life.IsCancellationRequested;
+
     void StartWorkers()
     {
         for (int i = 0; i < Math.Max(1, Config.Int("live_workers")); i++)
-            new Thread(LiveWorker) { IsBackground = true, Name = "live" }.Start();
+            new Thread(() =>
+            {
+                Interlocked.Increment(ref _liveThreads);
+                try { LiveWorker(); }
+                finally { Interlocked.Decrement(ref _liveThreads); }
+            }) { IsBackground = true, Name = "live" }.Start();
+    }
+
+    /// <summary>
+    /// De vergadering verlaten: live-verwerking stoppen. Audio die nog niet op schijf staat, moet de aanroeper eerst
+    /// veiligstellen (<see cref="SaveUnsaved"/>, <see cref="RescueUnsaved"/>); Close gooit ze niet weg.
+    /// </summary>
+    public void Close()
+    {
+        if (Closed) return;
+        _life.Cancel();
+        try { _queue.CompleteAdding(); } catch (ObjectDisposedException) { }
+        lock (_lock)
+            foreach (var c in _chunks.Values.Where(c => c.Status == "bezig"))
+            {
+                c.Status = "wachtrij";
+                SaveChunk(c);
+            }
+        Log.Write($"vergadering gesloten: {Path.GetFileName(Dir)}");
+    }
+
+    /// <summary>Stuk in de live-wachtrij zetten, behalve als de vergadering gesloten is.</summary>
+    void Enqueue(int seq)
+    {
+        if (Closed) return;
+        try { _queue.Add(seq); }
+        catch (InvalidOperationException) { }      // net gesloten
     }
 
     public List<AgendaMark> AgendaMarks
@@ -291,7 +334,45 @@ public class Meeting
             _version++;
             SaveChunk(c);
         }
-        if (!silent) _queue.Add(seq);
+        if (!silent) Enqueue(seq);
+    }
+
+    /// <summary>
+    /// Audio die niet in de map van de vergadering raakt, elders veiligstellen (map "gered" naast de instellingen),
+    /// zodat de gebruiker de vergadering kan verlaten zonder ze te verliezen. Geeft de map terug, of null als er niets
+    /// wachtte. Lukt ook dat niet, dan een uitzondering en blijft alles in het geheugen.
+    /// </summary>
+    public string? RescueUnsaved()
+    {
+        lock (_diskLock)
+        {
+            if (_unsaved.Count == 0) return null;
+            var dir = Path.Combine(Path.GetDirectoryName(Config.Path)!, "gered", Path.GetFileName(Dir), "stukken");
+            Directory.CreateDirectory(dir);
+            foreach (var u in _unsaved)
+            {
+                Util.WriteAtomic(Path.Combine(dir, $"{u.Seq:00000}.wav"), Util.WavBytes(u.Pcm));
+                Util.WriteAtomic(Path.Combine(dir, $"{u.Seq:00000}.json"), Util.Json(new JsonObject
+                {
+                    ["start"] = Math.Round(u.Start, 2), ["duur"] = Math.Round(u.Pcm.Length / 2.0 / Util.SR, 2), ["stil"] = u.Silent,
+                    ["status"] = u.Silent ? "stil" : "wachtrij", ["tekst"] = "",
+                }));
+                if (u.Tags is { Length: > 0 }) Util.WriteAtomic(Path.Combine(dir, $"{u.Seq:00000}.kanaal.txt"), u.Tags);
+            }
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(dir)!, "LEESMIJ.txt"),
+                $"Deze stukken audio van \"{Title}\" konden niet in {Dir} bewaard worden ({_diskError}).\r\n" +
+                "Kopieer de map 'stukken' naar de map van de vergadering (bestaande bestanden niet overschrijven) en open de\r\n" +
+                "vergadering opnieuw in Notulist; daarna kan de transcriptie opnieuw gemaakt worden.\r\n");
+            Log.Write($"{_unsaved.Count} stuk(ken) audio veiliggesteld in {dir}");
+            _unsaved.Clear();
+            lock (_lock)
+            {
+                _unsavedN = 0;
+                _diskError = null;
+                _version++;
+            }
+            return Path.GetDirectoryName(dir);
+        }
     }
 
     /// <summary>Volgend volgnummer en de opgenomen tijd (in monsters), om na een herstel verder te knippen.</summary>
@@ -315,7 +396,7 @@ public class Meeting
             c.Tries = 0;
             _version++;
         }
-        _queue.Add(seq);
+        Enqueue(seq);
     }
 
     string Context(int seq)
@@ -329,7 +410,13 @@ public class Meeting
 
     void LiveWorker()
     {
-        foreach (var seq in _queue.GetConsumingEnumerable())
+        try { LiveLoop(); }
+        catch (OperationCanceledException) { }        // vergadering gesloten
+    }
+
+    void LiveLoop()
+    {
+        foreach (var seq in _queue.GetConsumingEnumerable(_life.Token))
         {
             Chunk? c;
             lock (_lock)
@@ -347,7 +434,7 @@ public class Meeting
                 var text = Gemini.Generate(Config.Str("live_model"),
                     Prompts.TranscribeParts(wav, Participants, Glossary, voices, Context(seq),
                                             labels: voices.Count > 0 || tags != null, channels: tags, ownName: OwnName),
-                    thinking: 0, timeoutSec: 45, maxTokens: 1024, attempts: 2).GetAwaiter().GetResult();
+                    thinking: 0, timeoutSec: 45, maxTokens: 1024, attempts: 2, ct: _life.Token).GetAwaiter().GetResult();
                 lock (_lock)
                 {
                     c.Text = Util.ApplyGlossary(Util.CleanTranscript(text, SpeakerNames()), Glossary);
@@ -361,10 +448,21 @@ public class Meeting
                 Log.Write($"live #{seq} ({c.Dur:0} s, {voices.Count} stemmen, {Config.Str("live_model")}) in {(DateTime.Now - t0).TotalSeconds:0.0} s");
                 WriteLive();
             }
+            catch (Exception) when (Closed)
+            {
+                // vergadering gesloten tijdens de aanvraag: het stuk blijft in de wachtrij voor wie ze later heropent
+                lock (_lock)
+                {
+                    c.Status = "wachtrij";
+                    SaveChunk(c);
+                }
+                return;
+            }
             catch (Exception e) when (AiException.IsTransient(e))
             {
                 // netwerk weg of Gemini overbelast: het stuk blijft in de wachtrij en wordt later opnieuw geprobeerd
-                // tegoed of quotum op: trager opnieuw proberen (anders honderden aanvragen per minuut die toch falen)
+                // tegoed of quotum op: de gedeelde pauze (Breaker) houdt alle aanvragen tegen; dit stuk wacht minstens
+                // tot die voorbij is, zodat er geen stroom van nutteloze pogingen ontstaat
                 bool quota = AiException.IsQuota(e);
                 int tries;
                 lock (_lock)
@@ -380,8 +478,11 @@ public class Meeting
                 var wait = quota
                     ? TimeSpan.FromTicks(NetRetryDelay.Ticks * Math.Min(2 + tries, 6))
                     : TimeSpan.FromTicks(Math.Min(NetRetryDelay.Ticks * 2, NetRetryDelay.Ticks / 6 * Math.Min(tries, 12)));
-                Log.Write($"live #{seq}: {e.Message} - nieuwe poging over {wait.TotalSeconds:0} s");
-                Task.Delay(wait).ContinueWith(_ => { try { _queue.Add(seq); } catch { } });
+                if (quota && Breaker.PausedUntil("Gemini") is DateTime until && until - DateTime.Now > wait)
+                    wait = until - DateTime.Now + TimeSpan.FromMilliseconds(Random.Shared.Next(50, 500));
+                if (tries <= 3 || tries % 10 == 0)      // bij een lange pauze niet elk stuk elke keer in het logboek
+                    Log.Write($"live #{seq}: {e.Message} - nieuwe poging over {wait.TotalSeconds:0} s");
+                Task.Delay(wait, _life.Token).ContinueWith(t => { if (!t.IsCanceled) Enqueue(seq); });
             }
             catch (Exception e)
             {
@@ -509,13 +610,18 @@ public class Meeting
         {
             try
             {
+                lock (_lock) _warnings.Clear();
                 // zonder alle audio op schijf zou de eindtranscriptie stukken missen
                 if (SaveUnsaved() is > 0 and var n)
                     throw new IOException($"{n} stuk(ken) audio staan nog niet op schijf ({_diskError}). " +
                                           "Maak ruimte vrij of controleer de map en probeer opnieuw; de audio blijft tot dan in het geheugen.");
                 if (!File.Exists(Path.Combine(Dir, "transcriptie.md"))) await FinalTranscript();
+                if (TranscriptWarning() is string tw) Warn(tw);
                 if (then != null) await Document(then);
-                Progress("klaar", "Klaar");
+                List<string> w;
+                lock (_lock) w = _warnings.ToList();
+                // onvolledig is niet hetzelfde als klaar: de gebruiker ziet wat er ontbreekt en kan opnieuw proberen
+                Progress("klaar", w.Count == 0 ? "Klaar" : "⚠ Klaar, maar onvolledig: " + string.Join(" ", w));
             }
             catch (Exception e)
             {
@@ -527,16 +633,55 @@ public class Meeting
 
     public void MakeDocument(string kind) => Finalize(kind);
 
+    readonly List<string> _warnings = new();     // wat bij de laatste verwerking onvolledig bleef
+
+    void Warn(string w)
+    {
+        lock (_lock) if (!_warnings.Contains(w)) _warnings.Add(w);
+        Log.Write("eind: waarschuwing: " + w);
+    }
+
+    /// <summary>Begin van de regel die in transcriptie.md aangeeft dat ze onvolledig is (en die mee naar het verslag gaat).</summary>
+    public const string IncompleteMark = "**Let op:**";
+
+    /// <summary>De waarschuwing uit transcriptie.md als ze onvolledig is, anders null.</summary>
+    public string? TranscriptWarning()
+    {
+        if (!File.Exists(TranscriptPath)) return null;
+        var l = File.ReadLines(TranscriptPath).FirstOrDefault(x => x.StartsWith(IncompleteMark));
+        return l?[IncompleteMark.Length..].Trim();
+    }
+
+    /// <summary>opname.wav stap voor stap uit de stukken schrijven: nooit de hele opname tegelijk in het geheugen.</summary>
+    void WriteRecording(List<Chunk> items)
+    {
+        var path = Path.Combine(Dir, "opname.wav");
+        var tmp = path + ".tmp";
+        long n = 0;
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+        {
+            fs.Write(Util.WavBytes([]));                    // kop; lengtes worden achteraf ingevuld
+            foreach (var c in items)
+            {
+                var pcm = Util.ReadPcmFile(ChunkPath(c.Seq));
+                fs.Write(pcm);
+                n += pcm.Length;
+            }
+            if (n > int.MaxValue - 36) throw new IOException("Opname te lang voor één WAV-bestand (meer dan 18 uur).");
+            fs.Position = 4;
+            fs.Write(BitConverter.GetBytes((int)(36 + n)));
+            fs.Position = 40;
+            fs.Write(BitConverter.GetBytes((int)n));
+        }
+        File.Move(tmp, path, true);
+    }
+
     async Task FinalTranscript()
     {
         List<Chunk> items;
         lock (_lock) items = _chunks.Values.Select(c => c.Copy()).ToList();
         if (items.Count == 0) throw new InvalidOperationException("Er is geen audio opgenomen.");
-        using (var all = new MemoryStream())
-        {
-            foreach (var c in items) all.Write(Util.ReadPcmFile(ChunkPath(c.Seq)));
-            File.WriteAllBytes(Path.Combine(Dir, "opname.wav"), Util.WavBytes(all.ToArray()));
-        }
+        WriteRecording(items);
         var groups = new List<List<Chunk>>();
         var cur = new List<Chunk>();
         double dur = 0;
@@ -559,42 +704,45 @@ public class Meeting
         Exception? setupError = null;     // sleutel/model fout: alle delen zouden zo mislukken
         string? firstError = null;
 
-        async Task<(double Start, string Text, bool Live)> Run(List<Chunk> g)
+        // Kind per deel: "ok", "afgekapt" (Gemini stopte op de maximale lengte), "live" (eindverwerking mislukt, live-tekst
+        // gebruikt) of "ontbreekt" (mislukt en ook geen live-tekst). Alles behalve "ok" komt zichtbaar in transcriptie.md.
+        async Task<(double Start, double End, string Text, string Kind)> Run(List<Chunk> g)
         {
             await gate.WaitAsync();
+            var end = g[^1].Start + g[^1].Dur;
             try
             {
-                if (Volatile.Read(ref setupError) != null) return (g[0].Start, "", true);   // wordt toch niet gebruikt
+                if (Volatile.Read(ref setupError) != null) return (g[0].Start, end, "", "live");   // wordt toch niet gebruikt
                 using var ms = new MemoryStream();
                 foreach (var c in g) ms.Write(Util.ReadPcmFile(ChunkPath(c.Seq)));
                 var wav = Util.WavBytes(Util.Normalize(ms.ToArray()));
-                string txt;
-                bool live = false;
+                string txt, kind = "ok";
                 try
                 {
                     var tags = TagsOf(g);
-                    txt = await WithNetRetry(() => Gemini.Generate(Config.Str("final_model"),
+                    var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
                         Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName),
                         thinking: 1024, timeoutSec: 300, maxTokens: 32000), "Transcriptie");
-                    txt = Util.ApplyGlossary(Util.CleanTranscript(txt, SpeakerNames()), Glossary);
+                    txt = Util.ApplyGlossary(Util.CleanTranscript(t, SpeakerNames()), Glossary);
+                    if (finish == "MAX_TOKENS") kind = "afgekapt";
                 }
                 catch (Exception e) when (AiException.IsSetup(e))
                 {
                     // geen live-tekst als noodoplossing: eerst de instellingen herstellen, dan opnieuw
                     Log.Write("eindtranscriptie: instellingen fout, gestopt: " + e.Message);
                     Interlocked.CompareExchange(ref setupError, e, null);
-                    return (g[0].Start, "", true);
+                    return (g[0].Start, end, "", "live");
                 }
                 catch (Exception e)
                 {
-                    // één deel dat niet lukt (blijvend netwerk weg, geweigerd antwoord): live-tekst voor dat deel
+                    // één deel dat niet lukt (blijvend netwerk weg, geweigerd of leeg antwoord): live-tekst voor dat deel
                     Log.Write("eindtranscriptie: deel mislukt, live-tekst gebruikt: " + e.Message);
                     Interlocked.CompareExchange(ref firstError, e.Message, null);
                     txt = string.Join("\n", g.Where(c => c.Text != "").Select(c => c.Text));
-                    live = true;
+                    kind = txt.Trim() == "" ? "ontbreekt" : "live";
                 }
                 Progress("bezig", $"Transcriptie met sprekernamen: {Interlocked.Increment(ref done)}/{groups.Count} delen");
-                return (g[0].Start, txt, live);
+                return (g[0].Start, end, txt, kind);
             }
             finally { gate.Release(); }
         }
@@ -605,18 +753,32 @@ public class Meeting
         // Zonder bestand maakt "Maak samenvatting/verslag" de transcriptie later gewoon opnieuw.
         if (setupError is { } se)
             throw new AiException("Eindtranscriptie niet gemaakt: " + se.Message, setup: true);
-        if (parts.Length > 0 && parts.All(x => x.Live))
+        if (parts.Length > 0 && parts.All(x => x.Kind is "live" or "ontbreekt"))
             throw new AiException($"Eindtranscriptie niet gemaakt: geen enkel deel lukte ({firstError}). " +
                                   "De opname is bewaard; probeer later opnieuw.");
         var md = new StringBuilder($"# {Title}: transcriptie\n\n");
         md.Append($"*{Created:dd-MM-yyyy HH:mm} · deelnemers: {(Util.Names(Participants) is { Count: > 0 } p ? string.Join(", ", p) : "-")}" +
                   (voices.Count > 0 ? " · stemvoorbeelden: " + string.Join(", ", voices.Keys) : "") + "*\n\n");
-        var fb = parts.Count(x => x.Live);
-        if (fb > 0) md.Append($"> {fb} van {parts.Length} delen konden niet opnieuw verwerkt worden; daar staat de live-tekst.\n\n");
-        foreach (var (start, txt, live) in parts)
+        // Deze regel blijft in TranscriptText (dus ook in de opdracht voor het verslag) en wordt bij het openen herkend.
+        var issues = new List<string>();
+        void Count(string kind, string what)
         {
-            md.Append($"**[{Util.FmtT(start)}]**{(live ? "  *(live-tekst)*" : "")}\n\n");
-            md.Append(string.Join("\n\n", txt.Split('\n').Where(l => l.Trim() != "")) + "\n\n");
+            var list = parts.Where(x => x.Kind == kind).ToList();
+            if (list.Count > 0)
+                issues.Add($"{list.Count} van {parts.Length} delen {what} ({string.Join(", ", list.Select(x => $"{Util.FmtT(x.Start)}–{Util.FmtT(x.End)}"))})");
+        }
+        Count("live", "alleen als live-tekst (eindverwerking mislukt)");
+        Count("ontbreekt", "zonder tekst (verwerking mislukt)");
+        Count("afgekapt", "afgekapt");
+        if (issues.Count > 0)
+            md.Append($"{IncompleteMark} de transcriptie is onvolledig: {string.Join("; ", issues)}. Kies Opnieuw transcriberen om het nog eens te proberen.\n\n");
+        foreach (var (start, end, txt, kind) in parts)
+        {
+            md.Append($"**[{Util.FmtT(start)}]**{kind switch { "live" => "  *(live-tekst)*", "afgekapt" => "  *(afgekapt)*", _ => "" }}\n\n");
+            if (kind == "ontbreekt")
+                md.Append($"[ontbreekt: {Util.FmtT(start)}–{Util.FmtT(end)} kon niet getranscribeerd worden]\n\n");
+            else
+                md.Append(string.Join("\n\n", txt.Split('\n').Where(l => l.Trim() != "")) + "\n\n");
         }
         // atomair: een half geschreven transcriptie.md (crash, schijf vol) zou anders nooit opnieuw gemaakt worden
         Util.WriteAtomic(TranscriptPath, md.ToString());
@@ -668,6 +830,10 @@ public class Meeting
         var label = kind == "verslag" ? "Verslag" : "Samenvatting";
         var tr = TranscriptText();
         var prompt = kind == "verslag" ? Prompts.Report(this, tr) : Prompts.Summary(this, tr);
+        var gap = TranscriptWarning();
+        if (gap != null)
+            prompt += "\n\nBELANGRIJK: de transcriptie is onvolledig (" + gap + "). Delen met [ontbreekt: ...] of *(afgekapt)* " +
+                      "missen tekst. Verzin niets voor die delen en schrijf niet alsof de vergadering volledig is weergegeven.";
         string text;
         if (Writer.IsClaude)
         {
@@ -682,15 +848,22 @@ public class Meeting
         else
         {
             Progress("bezig", $"{label} schrijven…");
-            text = await WithNetRetry(() => Gemini.Generate(Config.Str("summary_model"), new JsonArray(Gemini.Text(prompt)),
+            var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("summary_model"), new JsonArray(Gemini.Text(prompt)),
                                                            temperature: 0.2, thinking: 4096, timeoutSec: 300, maxTokens: 32000), label);
+            text = finish == "MAX_TOKENS" ? t + Claude.Truncated : t;
         }
+        if (text.Trim() == "") throw new AiException($"{label}: de AI gaf een leeg antwoord; er is niets bewaard. Probeer opnieuw.");
+        if (text.Contains(Claude.Truncated.Trim())) Warn($"{label} afgekapt (maximale lengte bereikt).");
         Writers[kind] = Writer.Label;
         text = Regex.Replace(text.Trim(), @"^(oké|ok|hier is|zeker)[^\n]*\n+", "", RegexOptions.IgnoreCase);
         text = Util.ApplyGlossary(text, Glossary);
+        // een onvolledige transcriptie staat altijd zichtbaar bovenaan het document, ook als de AI het niet vermeldt
+        var note = gap != null ? $"> {IncompleteMark} gemaakt op basis van een onvolledige transcriptie: {gap}\n\n" : "";
         if (kind != "verslag")
             text = $"# {Title}\n\n*{Created:dd-MM-yyyy HH:mm} · deelnemers: " +
-                   $"{(Util.Names(Participants) is { Count: > 0 } p ? string.Join(", ", p) : "-")}*\n\n" + text;
+                   $"{(Util.Names(Participants) is { Count: > 0 } p ? string.Join(", ", p) : "-")}*\n\n" + note + text;
+        else if (note != "")
+            text = Regex.IsMatch(text, @"^# ") ? Regex.Replace(text, @"^(# [^\n]*\n)\n?", "$1\n" + note.Replace("$", "$$")) : note + text;
         File.WriteAllText(Path.Combine(Dir, kind + ".md"), text + "\n");
         // geen : / \ * ? " < > | in de bestandsnaam (de standaardtitel bevat een uur, bv. 14:30)
         var safe = Regex.Replace(Title, @"[<>:""/\\|?*\x00-\x1F]", "-").Trim(' ', '.');
@@ -719,6 +892,7 @@ public class Meeting
                 if (_final.Status == "bezig") return;
                 _final = new FinalState("bezig", "", null);
             }
+        string? failed = null;
         try
         {
             Progress("bezig", "Acties en beslissingen ophalen…");
@@ -726,10 +900,17 @@ public class Meeting
             SetActions(list);
             Log.Write($"acties: {list.Count(x => x.Soort == "actie")} acties, {list.Count(x => x.Soort == "beslissing")} beslissingen");
         }
-        catch (Exception e) { Log.Write("acties ophalen mislukt: " + e.Message); }
+        catch (Exception e)
+        {
+            // de vorige lijst blijft staan; de gebruiker moet wel weten dat ze niet bijgewerkt is
+            failed = "Acties en beslissingen niet bijgewerkt (" + (e.Message.Length > 160 ? e.Message[..160] + "…" : e.Message) +
+                     "); de vorige lijst is behouden. Probeer opnieuw via Acties ophalen.";
+            Log.Write("acties ophalen mislukt: " + e.Message);
+        }
         finally
         {
-            if (standalone) Progress("klaar", "Klaar");
+            if (standalone) Progress(failed is null ? "klaar" : "fout", failed is null ? "Klaar" : "", failed);
+            else if (failed != null) Warn(failed);
         }
     }
 
@@ -797,11 +978,17 @@ public class Meeting
 
         // stukken: metagegevens uit <nr>.json; oudere vergaderingen hebben alleen de wav-bestanden
         double pos = 0;
+        // Ontbrekende of onleesbare metagegevens (crash tussen wav en json, schijffout): de lengte komt uit de wav, en het
+        // stuk geldt als niet verwerkt, zodat het opnieuw in de wachtrij kan. Alleen als de eindtranscriptie er al is
+        // (oudere vergaderingen hadden geen json per stuk), maakt dat niet meer uit.
+        bool hasFinal = File.Exists(m.TranscriptPath);
+        int repaired = 0;
         foreach (var wav in Directory.GetFiles(Path.Combine(dir, "stukken"), "*.wav").OrderBy(x => x, StringComparer.Ordinal))
         {
             if (!int.TryParse(Path.GetFileNameWithoutExtension(wav), out var seq)) continue;
             var c = new Chunk { Seq = seq, Start = pos, Dur = Math.Max(0, new FileInfo(wav).Length - 44) / 2.0 / Util.SR, Status = "klaar" };
             var meta = Path.ChangeExtension(wav, ".json");
+            bool metaOk = false;
             if (File.Exists(meta))
             {
                 try
@@ -813,8 +1000,18 @@ public class Meeting
                     c.Status = j["status"]?.ToString() ?? "klaar";
                     c.Text = j["tekst"]?.ToString() ?? "";
                     c.Error = j["fout"]?.ToString();
+                    metaOk = true;
                 }
                 catch (Exception e) { Log.Write($"stuk #{seq}: metagegevens onleesbaar: {e.Message}"); }
+            }
+            if (!metaOk && !hasFinal)
+            {
+                c.Start = pos;
+                c.Silent = false;
+                c.Text = "";
+                c.Status = "wachtrij";
+                c.Error = "metagegevens ontbraken; opnieuw te verwerken";
+                repaired++;
             }
             var tags = Path.ChangeExtension(wav, ".kanaal.txt");
             if (File.Exists(tags)) c.Tags = File.ReadAllText(tags).Trim();
@@ -822,8 +1019,10 @@ public class Meeting
             if (!resume && c.Status == "wachtrij") c.Status = "fout";
             if (c.Status == "fout" && c.Error is null) c.Error = "niet verwerkt";
             m._chunks[seq] = c;
+            if (!metaOk && !hasFinal) m.SaveChunk(c);         // hersteld: volgende keer gewoon leesbaar
             pos = c.Start + c.Dur;
         }
+        if (repaired > 0) Log.Write($"{repaired} stuk(ken) zonder geldige metagegevens: opnieuw te verwerken");
         m._actions = Actions.Load(dir);
         m.StartWorkers();
         if (resume)
@@ -831,7 +1030,7 @@ public class Meeting
             {
                 c.Status = "wachtrij";
                 c.Error = null;
-                m._queue.Add(c.Seq);
+                m.Enqueue(c.Seq);
             }
         if (!resume && m.State == "opname") m.MarkStopped();
         Log.Write($"vergadering geopend{(resume ? " (herstel)" : "")}: {dir}, {m._chunks.Count} stukken");
