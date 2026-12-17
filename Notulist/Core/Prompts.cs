@@ -178,9 +178,9 @@ public static class Prompts
 
     public static string Report(Meeting m, string transcript)
     {
-        var agenda = m.Docs.GetValueOrDefault("agenda", "").Trim();
-        var prev = m.Docs.GetValueOrDefault("vorig_verslag", "").Trim();
-        var template = m.Docs.GetValueOrDefault("sjabloon", "").Trim();
+        var agenda = m.Doc("agenda").Trim();
+        var prev = m.Doc("vorig_verslag").Trim();
+        var template = m.Doc("sjabloon").Trim();
         var carried = Carried(m);
         var structure = agenda != ""
             ? "Volg de AGENDA: elk agendapunt wordt een kop \"### <nummer>. <titel>\" in dezelfde volgorde en met dezelfde " +

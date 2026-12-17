@@ -59,6 +59,8 @@ aanwezig heft het ook op.
 - **Zevende ronde (ChatGPT)**: een document (agenda, vorig verslag, sjabloon) toevoegen of wissen bij een open vergadering
   wordt eerst bewaard; lukt dat niet, dan blijven scherm en vergadering ongewijzigd. Een sjabloon dat niet voor de reeks
   onthouden kan worden, wordt zo gemeld.
+- **Achtste ronde (ChatGPT)**: een document wijzigen terwijl de verwerking op de achtergrond bewaart, kan niet meer botsen
+  (gedeeld slot); een mislukt wissen zegt duidelijk dat de vergadering het document houdt.
 - **Installatie**: ook als Windows de nieuwe versie weigert te starten, komt de vorige terug; hernoemen probeert enkele
   keren opnieuw (virusscanner).
 

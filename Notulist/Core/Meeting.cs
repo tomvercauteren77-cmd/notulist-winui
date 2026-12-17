@@ -226,18 +226,25 @@ public class Meeting
     static JsonArray Arr(IEnumerable<string> xs) => new(xs.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray());
 
     /// <summary>Document bewaren (of wissen bij null). Lukt een stap niet, dan blijft het geheugen zoals het was en gooit het.</summary>
+    /// Onder _infoLock: een SaveInfo op de achtergrond (verwerking) overloopt Docs, en mag dat niet tijdens een wijziging.
     public void SetDoc(string kind, string? text)
     {
-        var had = Docs.TryGetValue(kind, out var old);
-        if (text != null) Util.WriteAtomic(Path.Combine(Dir, kind + ".md"), text);
-        if (text != null) Docs[kind] = text; else Docs.Remove(kind);
-        try { SaveInfo(); }
-        catch
+        lock (_infoLock)
         {
-            if (had) Docs[kind] = old!; else Docs.Remove(kind);
-            throw;
+            var had = Docs.TryGetValue(kind, out var old);
+            if (text != null) Util.WriteAtomic(Path.Combine(Dir, kind + ".md"), text);
+            if (text != null) Docs[kind] = text; else Docs.Remove(kind);
+            try { SaveInfoLocked(); }
+            catch
+            {
+                if (had) Docs[kind] = old!; else Docs.Remove(kind);
+                throw;
+            }
         }
     }
+
+    /// <summary>Een document lezen vanaf een andere thread dan de UI (prompts, assistent).</summary>
+    public string Doc(string kind) { lock (_infoLock) return Docs.GetValueOrDefault(kind, ""); }
 
     public void SetAttendance(IEnumerable<string> present, IEnumerable<string> absent)
     {

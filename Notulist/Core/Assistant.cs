@@ -71,7 +71,7 @@ public static class Assistant
 
     public static string Prompt(Meeting m, string transcript, IReadOnlyList<Suggestion> previous, string question)
     {
-        var agenda = m.Docs.GetValueOrDefault("agenda", "").Trim();
+        var agenda = m.Doc("agenda").Trim();
         var people = Util.Names(m.Participants);
         var glossary = Util.Names(m.Glossary);
         var notes = m.Notes.Trim();

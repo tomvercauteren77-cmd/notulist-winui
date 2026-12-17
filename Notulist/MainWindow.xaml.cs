@@ -1120,7 +1120,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             Log.Write($"document {kind} bewaren: " + ex.Message);
-            await Info("Notulist", "Het document kon niet bij deze vergadering bewaard worden; er is niets gewijzigd.\n\n" + ex.Message);
+            await Info("Notulist", (text is null ? "Het document kon niet gewist worden; de vergadering houdt het." : "Het document kon niet bij deze vergadering bewaard worden; er is niets gewijzigd.") + "\n\n" + ex.Message);
             return false;
         }
     }

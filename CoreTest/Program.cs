@@ -254,6 +254,20 @@ foreach (var writer in new[] { "gemini", "claude" })
     m.Close();
 }
 
+// 5a3. Document wijzigen terwijl de verwerking info.json bewaart: geen "collection was modified"
+{
+    var m = new Meeting("Documentrace", "An", "", new Dictionary<string, string>(), false);
+    Exception? fout = null;
+    var stop = false;
+    var t = new Thread(() => { try { while (!Volatile.Read(ref stop)) { m.SaveInfo(); _ = Prompts.Report(m, "x"); } } catch (Exception e) { fout = e; } });
+    t.Start();
+    try { for (int i = 0; i < 300; i++) m.SetDoc("d" + (i % 7), i % 2 == 0 ? "tekst " + i : null); } catch (Exception e) { fout ??= e; }
+    Volatile.Write(ref stop, true);
+    t.Join();
+    Check(fout is null, "Document wijzigen tijdens bewaren op de achtergrond" + (fout is null ? "" : ": " + fout.Message));
+    m.Close();
+}
+
 // 5b. Bewaking: stil kanaal, dood kanaal
 {
     var w = new SignalWatch(0.004);
