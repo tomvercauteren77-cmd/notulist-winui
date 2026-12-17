@@ -383,8 +383,10 @@ public sealed partial class MainWindow
         }
         else
         {
-            Archive.SetRetentionDays(cur, old);
-            SetStatus("Bewaartermijn niet gewijzigd");
+            if (Archive.SetRetentionDays(cur, old)) SetStatus("Bewaartermijn niet gewijzigd");
+            else await Info("Bewaartermijn niet teruggezet", $"De vorige termijn ({RetentionLabel(old).ToLowerInvariant()}) kon niet teruggezet worden " +
+                            $"({Config.LastError}); de nieuwe termijn ({RetentionLabel(nd).ToLowerInvariant()}) blijft gelden. Zet hem via " +
+                            "Opnames bewaren terug zodra dat kan.");
         }
     }
 

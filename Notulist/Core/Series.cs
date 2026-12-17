@@ -43,14 +43,14 @@ public static class Series
     }
 
     /// <summary>Nieuwe reeks, gevuld met de huidige instellingen (deelnemers, woordenlijst ...).</summary>
-    public static void Create(string name, string from)
+    public static bool Create(string name, string from)
     {
         var all = All();
         var s = new JsonObject();
         foreach (var k in ScopedKeys)
             s[k] = (from != "" ? Get(from)[k]?.DeepClone() : Config.Node(k));
         all[name] = s;
-        Config.Set("series", all);
+        return Config.Set("series", all);
     }
 
     /// <returns>null als de reeks zelf niet hernoemd kon worden; anders de vergaderingen die hun oude reeksnaam hielden</returns>
@@ -67,12 +67,13 @@ public static class Series
         return Archive.RenameSeries(old, name).Failed;
     }
 
-    public static void Delete(string name)
+    public static bool Delete(string name)
     {
         var all = All();
         all.Remove(name);
-        Config.Set("series", all);
+        if (!Config.Set("series", all)) return false;
         if (Config.Str("series_current") == name) Current = "";
+        return true;
     }
 
     // ------------------------------------------------------------------ instellingen per reeks (of globaal)
@@ -88,13 +89,10 @@ public static class Series
     public static List<string> List(string key) =>
         Scoped(key) is JsonArray a ? a.Select(x => x?.ToString() ?? "").Where(x => x != "").ToList() : new();
 
-    public static void SetScoped(string key, JsonNode? value)
-    {
-        if (Current is { Length: > 0 } cur) Set(cur, key, value);
-        else Config.Set(key, value);
-    }
+    public static bool SetScoped(string key, JsonNode? value) =>
+        Current is { Length: > 0 } cur ? Set(cur, key, value) : Config.Set(key, value);
 
-    public static void SetScoped(string key, IEnumerable<string> list) =>
+    public static bool SetScoped(string key, IEnumerable<string> list) =>
         SetScoped(key, new JsonArray(list.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()));
 
     // ------------------------------------------------------------------ laatste vergadering

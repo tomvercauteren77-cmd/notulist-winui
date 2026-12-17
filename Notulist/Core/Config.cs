@@ -58,18 +58,30 @@ public static class Config
             // niet stilzwijgend met lege instellingen verder en het bestand bij de volgende wijziging overschrijven:
             // eerst apart zetten, zodat reeksen, deelnemers en woordenlijsten terug te halen zijn
             Log.Write("config.json onleesbaar: " + e.Message);
+            var copy = System.IO.Path.ChangeExtension(Path, $".beschadigd-{DateTime.Now:yyyyMMdd-HHmmss}.json");
             try
             {
-                Damaged = System.IO.Path.ChangeExtension(Path, $".beschadigd-{DateTime.Now:yyyyMMdd-HHmmss}.json");
-                File.Copy(Path, Damaged, true);
-                Log.Write("onleesbare instellingen bewaard als " + Damaged);
+                File.Copy(Path, copy, true);
+                Damaged = copy;                                   // pas na een gelukte kopie melden waar ze staat
+                Log.Write("onleesbare instellingen bewaard als " + copy);
             }
-            catch (Exception c) { Log.Write("onleesbare config.json niet apart gezet: " + c.Message); }
+            catch (Exception c)
+            {
+                // geen kopie: het origineel is dan de enige kopie, dus niet overschrijven (alleen-lezen tot een herstart)
+                Frozen = true;
+                Log.Write("onleesbare config.json niet apart gezet, instellingen worden niet bewaard: " + c.Message);
+            }
         }
     }
 
     /// <summary>Was config.json bij het opstarten onleesbaar: waar de kopie ervan staat (om te melden).</summary>
     public static string? Damaged { get; private set; }
+
+    /// <summary>config.json was onleesbaar en kon niet apart gezet worden: niets bewaren, anders is het origineel weg.</summary>
+    public static bool Frozen { get; private set; }
+
+    /// <summary>Bewaren mislukt (met de reden); de app meldt dat, ook waar de aanroeper het resultaat niet nakijkt.</summary>
+    public static event Action<string>? SaveFailed;
 
     /// <summary>Waarom het laatste bewaren mislukte (null als het lukte).</summary>
     public static string? LastError { get; private set; }
@@ -103,6 +115,13 @@ public static class Config
     /// </summary>
     public static bool Set(string key, JsonNode? value)
     {
+        if (Frozen)
+        {
+            LastError = "het bestand met de instellingen is beschadigd en kon niet apart gezet worden";
+            SaveFailed?.Invoke(LastError);
+            return false;
+        }
+        string? failed = null;
         lock (Lock)
         {
             var had = _data.TryGetPropertyValue(key, out var old);
@@ -117,17 +136,18 @@ public static class Config
                     Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
                 }));
                 LastError = null;
-                return true;
             }
             catch (Exception e)
             {
                 _data.Remove(key);
                 if (had) _data[key] = old;
-                LastError = e.Message;
+                LastError = failed = e.Message;
                 Log.Write("config.json bewaren mislukt: " + e.Message);
-                return false;
             }
         }
+        if (failed is null) return true;
+        SaveFailed?.Invoke(failed);                          // buiten het slot melden
+        return false;
     }
 
     public static bool Set(string key, IEnumerable<string> list) =>

@@ -69,6 +69,8 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        // elke mislukte bewaring van een instelling zichtbaar maken, ook waar de aanroeper het resultaat niet nakijkt
+        Config.SaveFailed += why => DispatcherQueue.TryEnqueue(() => SetStatus("⚠ Instelling niet bewaard: " + why));
         InitializeComponent();
         var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "notulist.ico");
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
@@ -183,6 +185,9 @@ public sealed partial class MainWindow : Window
         if (Config.Damaged is { } bad)
             await Info("Instellingen onleesbaar", "Het bestand met de instellingen was beschadigd; Notulist start met de standaardinstellingen. " +
                        $"Een kopie van het beschadigde bestand staat in:\n{bad}");
+        else if (Config.Frozen)
+            await Info("Instellingen onleesbaar", "Het bestand met de instellingen is beschadigd en kon niet apart gezet worden. Notulist start " +
+                       $"met de standaardinstellingen en bewaart tot een herstart geen wijzigingen, zodat het origineel niet verloren gaat:\n{Config.Path}");
         await RetentionCleanup();
         // deze versie start goed: de terugvaloptie mag weg, maar pas na een minuut (install.ps1 kijkt de eerste 10 s na
         // of de nieuwe versie blijft draaien, en zet anders de vorige terug)
@@ -433,19 +438,23 @@ public sealed partial class MainWindow : Window
         if (_meeting != null && !_stopped && _meeting.Snapshot().Chunks.Count > 0 &&
             !await Ask("Notulist", "De huidige vergadering is nog niet verwerkt. Toch een andere openen? (Ze blijft bewaard.)"))
             return;
+        // eerst nakijken zonder iets te wijzigen, dan de huidige vergadering veilig verlaten, en pas dan de andere openen:
+        // Meeting.Open wijzigt de vergadering (bv. een onderbroken opname wordt "gestopt", dan geen herstel meer)
+        if (!File.Exists(Path.Combine(dir, "info.json")))
+        {
+            await Info("Notulist", "Kon de vergadering niet openen:\nin deze map staat geen Notulist-vergadering (info.json ontbreekt).");
+            return;
+        }
+        if (!await LeaveMeeting()) return;
         try
         {
             var m = Meeting.Open(dir);
-            if (!await LeaveMeeting())
-            {
-                m.Close();
-                return;
-            }
             LoadMeetingIntoUi(m, resume: false);
             SetStatus($"Geopend: {m.Title}");
         }
         catch (Exception e)
         {
+            LeaveFinishedMeeting();               // de vorige is al gesloten: een lege, nieuwe vergadering tonen
             await Info("Notulist", "Kon de vergadering niet openen:\n" + e.Message);
         }
     }
@@ -754,7 +763,11 @@ public sealed partial class MainWindow : Window
         if (await AskName("Nieuwe vergaderreeks") is not string n) return;
         if (!await LeaveMeeting()) return;      // audio die nog niet op schijf staat eerst veiligstellen
         LeaveFinishedMeeting();
-        Series.Create(n, Series.Current);       // begint met de huidige deelnemers, woordenlijst en keuze
+        if (!Series.Create(n, Series.Current))   // begint met de huidige deelnemers, woordenlijst en keuze
+        {
+            await Info("Reeks niet gemaakt", "De reeks kon niet bewaard worden" + (Config.LastError is { } why ? $" ({why})" : "") + ".");
+            return;
+        }
         Series.Current = n;
         if (_docs.TryGetValue("sjabloon", out var t))
         {
@@ -776,11 +789,6 @@ public sealed partial class MainWindow : Window
             await Info("Reeks niet hernoemd", $"De reeks \"{cur}\" kon niet hernoemd worden" +
                        (Config.LastError is { } why ? $" ({why})" : " (die naam bestaat al)") + ". Er is niets gewijzigd.");
             return;
-        }
-        if (_meeting is { } om && om.Series == cur)
-        {
-            om.Series = n;                       // anders zet SaveInfo de oude naam terug
-            om.SaveInfo();
         }
         LoadSeriesList();
         LoadScoped();
@@ -810,7 +818,11 @@ public sealed partial class MainWindow : Window
             return;
         if (!await LeaveMeeting()) return;      // audio die nog niet op schijf staat eerst veiligstellen
         LeaveFinishedMeeting();
-        Series.Delete(cur);
+        if (!Series.Delete(cur))
+        {
+            await Info("Reeks niet verwijderd", "De reeks kon niet verwijderd worden" + (Config.LastError is { } why ? $" ({why})" : "") + ".");
+            return;
+        }
         LoadSeriesList();
         LoadScoped();
         ApplySeriesDocs();
@@ -864,7 +876,18 @@ public sealed partial class MainWindow : Window
             w = "gemini";
             await Info(name + " niet beschikbaar", reason + "\n\nGemini blijft de samenvatting en het verslag schrijven.");
         }
-        Config.Set("writer", w);
+        if (!Config.Set("writer", w))
+        {
+            // niet bewaard: de knoppen terug op de schrijver die echt gebruikt wordt (anders gaat de tekst naar een andere
+            // dienst dan de gebruiker ziet)
+            _loading = true;
+            WriterClaude.IsChecked = Writer.IsClaude;
+            WriterOpenAI.IsChecked = Writer.IsOpenAI;
+            WriterGemini.IsChecked = !Writer.IsClaude && !Writer.IsOpenAI;
+            _loading = false;
+            await Info("Keuze niet bewaard", $"De keuze kon niet bewaard worden ({Config.LastError}). {Writer.Name} blijft de samenvatting en het verslag schrijven.");
+            return;
+        }
         SetStatus($"Samenvatting en verslag worden geschreven door {Writer.Label}");
         UpdatePrepSummary();
     }
@@ -2133,13 +2156,22 @@ public sealed partial class MainWindow : Window
         // het lopende stuk (tot 30 s) staat nog alleen in het geheugen: wegschrijven, zodat herstel het terugvindt
         try { _chunker?.Flush(); }
         catch (Exception e) { Log.Write("afsluiten: laatste audio bewaren: " + e.Message); }
-        if ((_meeting?.SaveUnsaved() ?? 0) > 0)
+        // zoals bij wisselen: eerst in de map van de vergadering, anders veiligstellen in %LOCALAPPDATA%\Notulist\gered;
+        // pas als allebei mislukken, kan de gebruiker kiezen om de audio op te geven
+        string? note;
+        if (!SecureAudio(out note))
         {
             args.Cancel = true;
-            while (_meeting!.SaveUnsaved() is > 0 and var n &&
-                   await Ask("Notulist", $"{n} stuk(ken) audio staan nog niet op schijf ({_meeting.Snapshot().DiskError}).\n\n" +
+            while (!SecureAudio(out note) &&
+                   await Ask("Notulist", $"{_meeting!.Snapshot().Unsaved} stuk(ken) audio staan nog niet op schijf ({_meeting.Snapshot().DiskError}) " +
+                                         "en konden ook niet elders veiliggesteld worden.\n\n" +
                                          "Maak ruimte vrij of controleer de map en probeer opnieuw. Afsluiten gooit deze audio weg.",
                              "Opnieuw proberen", "Toch afsluiten")) { }
+        }
+        if (note != null)
+        {
+            args.Cancel = true;
+            await Info("Audio veiliggesteld", note);
         }
         SaveNotes();
         SaveActionsNow();

@@ -383,6 +383,8 @@ public static class Archive
     /// <returns>aantal aangepaste vergaderingen, en de mappen die niet aangepast konden worden (opnieuw proberen kan: idempotent)</returns>
     public static (int Done, List<string> Failed) RenameSeries(string old, string name)
     {
+        // eerst de vergaderingen in het geheugen (ook een die op de achtergrond nog een verslag schrijft), dan de bestanden
+        Meeting.RenameSeriesInMemory(old, name);
         int n = 0;
         var failed = new List<string>();
         if (!Directory.Exists(Config.DataDir)) return (0, failed);

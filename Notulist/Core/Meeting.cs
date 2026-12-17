@@ -73,11 +73,33 @@ public class Meeting
     string? _diskError;
     int _unsavedN;            // = _unsaved.Count, maar leesbaar onder _lock
 
-    Meeting() { }
+    // Alle vergaderingen in het geheugen, ook een gesloten die op de achtergrond nog een verslag afwerkt: een reeks hernoemen
+    // moet ook hun reeksnaam aanpassen, anders schrijft hun volgende SaveInfo de oude naam terug.
+    static readonly List<WeakReference<Meeting>> Instances = new();
+
+    static void Track(Meeting m)
+    {
+        lock (Instances)
+        {
+            Instances.RemoveAll(w => !w.TryGetTarget(out _));
+            Instances.Add(new WeakReference<Meeting>(m));
+        }
+    }
+
+    /// <summary>Reeksnaam aanpassen in alle vergaderingen die nu in het geheugen zijn (zie <see cref="Archive.RenameSeries"/>).</summary>
+    public static void RenameSeriesInMemory(string old, string name)
+    {
+        lock (Instances)
+            foreach (var w in Instances)
+                if (w.TryGetTarget(out var m) && m.Series == old) m.Series = name;
+    }
+
+    Meeting() { Track(this); }
 
     public Meeting(string title, string participants, string glossary, IDictionary<string, string>? docs, bool useVoices,
                    string series = "", List<ActionItem>? carried = null)
     {
+        Track(this);
         Created = DateTime.Now;
         Title = string.IsNullOrWhiteSpace(title) ? $"Vergadering {Created:dd-MM-yyyy HH:mm}" : title.Trim();
         var slug = Util.Slug(Title) is { Length: > 0 } s ? s : "vergadering";
@@ -841,13 +863,17 @@ public class Meeting
         if (gap != null)
             prompt += "\n\nBELANGRIJK: de transcriptie is onvolledig (" + gap + "). Delen met [ontbreekt: ...] of *(afgekapt)* " +
                       "missen tekst. Verzin niets voor die delen en schrijf niet alsof de vergadering volledig is weergegeven.";
+        // de schrijver één keer vastleggen: wijzigt de gebruiker de keuze terwijl dit loopt, dan gaan de acties toch naar
+        // dezelfde dienst als het verslag
+        var writer = Config.Str("writer");
+        var writerLabel = Writer.Label;
         string text;
-        if (Writer.IsClaude)
+        if (writer == "claude")
         {
             Progress("bezig", $"{label} schrijven met Claude…");
             text = await WithNetRetry(() => Claude.Write(prompt), label);
         }
-        else if (Writer.IsOpenAI)
+        else if (writer == "openai")
         {
             Progress("bezig", $"{label} schrijven met ChatGPT…");
             text = await WithNetRetry(() => ChatGpt.Write(prompt), label);
@@ -861,7 +887,7 @@ public class Meeting
         }
         if (text.Trim() == "") throw new AiException($"{label}: de AI gaf een leeg antwoord; er is niets bewaard. Probeer opnieuw.");
         if (text.Contains(Claude.Truncated.Trim())) Warn($"{label} afgekapt (maximale lengte bereikt).");
-        Writers[kind] = Writer.Label;
+        Writers[kind] = writerLabel;
         text = Regex.Replace(text.Trim(), @"^(oké|ok|hier is|zeker)[^\n]*\n+", "", RegexOptions.IgnoreCase);
         text = Util.ApplyGlossary(text, Glossary);
         // een onvolledige transcriptie staat altijd zichtbaar bovenaan het document, ook als de AI het niet vermeldt
@@ -884,11 +910,12 @@ public class Meeting
             Notulist.Series.Set(Series, "laatste_vergadering", Dir);
             Log.Write($"reeks {Series}: laatste vergadering = {Dir}");
         }
-        await ExtractActions(text);
+        await ExtractActions(text, writer);
     }
 
     /// <summary>Acties en beslissingen uit het document halen; mislukt dat, dan blijft het document gewoon staan.</summary>
-    public async Task ExtractActions(string? document = null)
+    /// <param name="writer">dienst (gemini, claude, openai); null = de huidige keuze</param>
+    public async Task ExtractActions(string? document = null, string? writer = null)
     {
         var standalone = document is null;
         document ??= new[] { "verslag", "samenvatting" }.Select(DocumentText).FirstOrDefault(t => t != "") ?? "";
@@ -903,7 +930,7 @@ public class Meeting
         try
         {
             Progress("bezig", "Acties en beslissingen ophalen…");
-            var list = await WithNetRetry(() => Actions.Extract(this, document, GetActions()), "Acties", report: false);
+            var list = await WithNetRetry(() => Actions.Extract(this, document, GetActions(), writer), "Acties", report: false);
             SetActions(list);
             Log.Write($"acties: {list.Count(x => x.Soort == "actie")} acties, {list.Count(x => x.Soort == "beslissing")} beslissingen");
         }

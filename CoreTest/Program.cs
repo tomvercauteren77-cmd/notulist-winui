@@ -873,6 +873,12 @@ Console.WriteLine("\n5i. Archief");
     var okSet = Config.Set("audio_days", 30);
     Check(!okSet && Config.Int("audio_days") == before && Config.LastError != null && !Archive.SetRetentionDays("", 30),
           "Instellingen: bewaren mislukt = false, waarde in het geheugen ongewijzigd: " + Config.LastError);
+    string? reported = null;
+    Action<string> onFail = why => reported = why;
+    Config.SaveFailed += onFail;
+    var crFail = !Series.Create("NieuwMislukt", "") && !Series.Exists("NieuwMislukt") && !Series.Delete("ArchiefTest") && Series.Exists("ArchiefTest");
+    Config.SaveFailed -= onFail;
+    Check(crFail && reported != null, "Reeks maken of verwijderen: mislukt bewaren = false, gemeld, niets gewijzigd");
     Directory.Delete(cfgTmp);
     Check(Config.Set("audio_days", 0) && Config.LastError is null, "Instellingen: daarna weer bewaard");
     Check(!Series.Set("BestaatNiet", "audio_dagen", JsonValue.Create(7)) && !Series.Exists("BestaatNiet"),
@@ -895,6 +901,22 @@ Console.WriteLine("\n5i. Archief");
     Check(failedRen is { Count: 1 } && failedRen[0] == ro.Dir && retry.Failed.Count == 0 && retry.Done == 1
           && Archive.Read(ro.Dir)?.Series == "ArchiefTest2", "Reeks hernoemen: niet aangepaste vergadering gemeld, opnieuw proberen lukt");
     Series.Rename("ArchiefTest2", "ArchiefTest");
+
+    // vergaderingen in het geheugen (ook een gesloten die nog een verslag afwerkt) volgen een hernoemde reeks
+    var mem = new Meeting("In geheugen", "An", "", null, false, series: "ArchiefTest");
+    mem.SaveInfo();
+    mem.Close();
+    Series.Rename("ArchiefTest", "ArchiefTest3");
+    mem.SaveInfo();                                         // zoals een achtergrondtaak die later haar info bewaart
+    Check(mem.Series == "ArchiefTest3" && Archive.Read(mem.Dir)?.Series == "ArchiefTest3",
+          "Reeks hernoemen: een vergadering in het geheugen schrijft de oude naam niet terug");
+    Series.Rename("ArchiefTest3", "ArchiefTest");
+    // acties met de schrijver die het verslag schreef, ook als de keuze intussen wijzigde
+    Config.Set("writer", "openai");
+    int gb = Gemini.Requests;
+    await mem.ExtractActions("# Verslag\n- An maakt een offerte", "gemini");
+    Check(Gemini.Requests == gb + 1, "Acties: gaan naar de dienst die het verslag schreef, niet naar de intussen gekozen");
+    Config.Set("writer", "gemini");
 
     // R07: gekozen schrijver niet beschikbaar: geen stille omschakeling naar een andere dienst
     var oldKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");

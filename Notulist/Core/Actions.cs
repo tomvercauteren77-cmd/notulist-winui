@@ -62,7 +62,7 @@ public static class Actions
     {
         var list = items.ToList();
         Util.WriteAtomic(PathIn(dir), Util.Json(new JsonArray(list.Select(x => (JsonNode)x.ToJson()).ToArray())));
-        File.WriteAllText(System.IO.Path.Combine(dir, "acties.md"), Markdown(list, title));
+        Util.WriteAtomic(System.IO.Path.Combine(dir, "acties.md"), Markdown(list, title));
     }
 
     public static string Markdown(List<ActionItem> list, string title = "")
@@ -103,8 +103,9 @@ public static class Actions
     /// Acties en beslissingen uit het verslag of de samenvatting halen (Gemini, JSON), en de stand van zaken van de
     /// meegenomen acties bijwerken. Wat de gebruiker zelf aanpaste (Bewerkt), blijft staan.
     /// </summary>
-    public static async Task<List<ActionItem>> Extract(Meeting m, string document, List<ActionItem> current)
+    public static async Task<List<ActionItem>> Extract(Meeting m, string document, List<ActionItem> current, string? writer = null)
     {
+        writer ??= Config.Str("writer");
         var carried = current.Where(x => x.Overgenomen).ToList();
         var prompt = new StringBuilder(
             "Hieronder staat het verslag van een vergadering. Haal er alle actiepunten en beslissingen uit als JSON:\n" +
@@ -129,12 +130,12 @@ public static class Actions
         // ongevraagd naar een tweede dienst
         string outp;
         bool cut;
-        if (Writer.IsClaude)
+        if (writer == "claude")
         {
             outp = await Claude.Write(prompt.ToString(), effort: "low", maxTokens: 8192, fake: fake);
             cut = outp.EndsWith(Claude.Truncated);
         }
-        else if (Writer.IsOpenAI)
+        else if (writer == "openai")
         {
             outp = await ChatGpt.Write(prompt.ToString(), effort: "low", maxTokens: 8192, fake: fake);
             cut = outp.EndsWith(Claude.Truncated);

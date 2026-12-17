@@ -38,7 +38,13 @@ aanwezig heft het ook op.
 - **Gemini**: een antwoord zonder afsluitreden telt niet als volledig; een leeg live-antwoord voor een stuk met spraak
   ook niet.
 - **Quotumpauze**: alleen een aanvraag die na de quotumfout vertrok, kan de pauze opheffen.
-- **Acties** worden door dezelfde gekozen schrijver uit het verslag gehaald (niet langer altijd door Gemini).
+- **Acties** worden door dezelfde gekozen schrijver uit het verslag gehaald (niet langer altijd door Gemini). De schrijver
+  wordt bij de start vastgelegd, ook als je de keuze intussen wijzigt.
+- **Tweede ronde (ChatGPT)**: elke mislukte bewaring van een instelling wordt gemeld; schrijverkeuze, nieuwe of
+  verwijderde reeks en het terugzetten van de bewaartermijn reageren erop. Een reeks hernoemen past ook vergaderingen
+  aan die nog in het geheugen zijn (bv. een verslag op de achtergrond). Afsluiten stelt audio veilig zoals wisselen
+  dat doet. Een andere vergadering openen wijzigt ze pas nadat de huidige veilig verlaten is. `acties.md` atomair.
+  Kan een onleesbare `config.json` niet apart gezet worden, dan bewaart Notulist tot een herstart niets.
 - **Installatie**: ook als Windows de nieuwe versie weigert te starten, komt de vorige terug; hernoemen probeert enkele
   keren opnieuw (virusscanner).
 
