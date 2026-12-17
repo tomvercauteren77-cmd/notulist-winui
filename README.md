@@ -53,6 +53,9 @@ aanwezig heft het ook op.
 - **Vijfde ronde (ChatGPT)**: notities bewaren gooit nooit meer een fout (ook niet bij Stoppen of het automatisch bewaren
   om de ± 2 s): één melding in de statusbalk, en na herstel worden ze alsnog bewaard. Een mislukte schrijfbeurt telt
   niet meer als bewaard (notities, documenten). Aanwezigen bewaren en opnieuw transcriberen melden een fout netjes.
+- **Zesde ronde (ChatGPT)**: notities die (nog) niet geschreven kunnen worden, komen toch in het verslag of de samenvatting;
+  het bestand wordt opnieuw geschreven tot het lukt. Een notitiefout wordt per vergadering opnieuw gemeld. Een document
+  dat niet bij de vergadering bewaard kan worden, geeft een melding in plaats van een algemene fout.
 - **Installatie**: ook als Windows de nieuwe versie weigert te starten, komt de vorige terug; hernoemen probeert enkele
   keren opnieuw (virusscanner).
 

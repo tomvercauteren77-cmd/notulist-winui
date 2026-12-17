@@ -253,11 +253,16 @@ public class Meeting
         SaveInfo();
     }
 
+    string _notesWritten = "";
+
+    /// <summary>Notities: altijd meteen in het geheugen (verslag, samenvatting en assistent gebruiken zo de laatste versie,
+    /// ook als schrijven mislukt); het bestand wordt opnieuw geschreven tot dat lukt.</summary>
     public void SetNotes(string text)
     {
-        if (text == Notes) return;
+        Notes = text;
+        if (text == _notesWritten) return;
         Util.WriteAtomic(Path.Combine(Dir, "notities.md"), text);
-        Notes = text;                    // pas na het schrijven: anders denkt een volgende poging dat er niets meer te doen is
+        _notesWritten = text;
     }
 
     /// <summary>De opname is gestopt: na een herstart niet meer voorstellen om verder te gaan.</summary>
@@ -1010,7 +1015,7 @@ public class Meeting
             foreach (var x in (info["agendapunten_aangeduid"] as JsonArray ?? new JsonArray()).OfType<JsonArray>())
                 if (x.Count == 2 && Util.ParseT(x[0]!.ToString()) is double sec) m._marks.Add(new AgendaMark(sec, x[1]!.ToString()));
         var notes = Path.Combine(dir, "notities.md");
-        if (File.Exists(notes)) m.Notes = File.ReadAllText(notes);
+        if (File.Exists(notes)) m.Notes = m._notesWritten = File.ReadAllText(notes);
         if (info["geschreven_door"] is JsonObject wr)
             foreach (var (k, v) in wr) if (v != null) m.Writers[k] = v.ToString();
         foreach (var k in new[] { "samenvatting", "verslag" })

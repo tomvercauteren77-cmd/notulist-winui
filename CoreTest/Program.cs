@@ -220,6 +220,21 @@ foreach (var writer in new[] { "gemini", "claude" })
           && p.Contains("Opvolging vorig verslag") && p.Contains("An: hallo"), "Verslagprompt compleet");
 }
 
+// 5a. Notities die niet geschreven kunnen worden: toch in het verslag, en een volgende poging schrijft ze alsnog
+{
+    var m = new Meeting("Notitieblokkade", "An", "", new Dictionary<string, string>(), false);
+    var blok = Path.Combine(m.Dir, "notities.md.tmp");
+    Directory.CreateDirectory(blok);
+    bool gefaald = false;
+    try { m.SetNotes("laatste notitie"); } catch { gefaald = true; }
+    Check(gefaald && Prompts.Report(m, "An: hallo").Contains("laatste notitie"), "Niet-bewaarde notities komen toch in het verslag");
+    Directory.Delete(blok);
+    m.SetNotes("laatste notitie");
+    var f = Path.Combine(m.Dir, "notities.md");
+    Check(File.Exists(f) && File.ReadAllText(f) == "laatste notitie", "Volgende poging schrijft de notities alsnog");
+    m.Close();
+}
+
 // 5b. Bewaking: stil kanaal, dood kanaal
 {
     var w = new SignalWatch(0.004);

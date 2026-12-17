@@ -462,6 +462,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Een geopende of herstelde vergadering in het venster zetten.</summary>
     void LoadMeetingIntoUi(Meeting m, bool resume)
     {
+        _notesError = null;                         // een fout van de vorige vergadering niet verbergen bij deze
         SaveActionsNow();
         _player.Stop();
         _loading = true;
@@ -1053,7 +1054,8 @@ public sealed partial class MainWindow : Window
         if (text.Trim() == "") await Info("Notulist", "Het document lijkt leeg.");
         _docs[kind] = (Path.GetFileName(path), text);
         DocUi(kind);
-        _meeting?.SetDoc(kind, text);
+        try { _meeting?.SetDoc(kind, text); }
+        catch (Exception ex) { SetStatus("⚠ Document niet bij de vergadering bewaard: " + ex.Message); }
         if (kind == "sjabloon")
         {
             if (Series.Current is { Length: > 0 } cur)
@@ -1313,8 +1315,8 @@ public sealed partial class MainWindow : Window
         _meeting.OwnName = OwnNameBox.Text.Trim();
         foreach (var m in _agendaPending) _meeting.MarkAgenda(m.Seconds, m.Item);
         _agendaPending = new();
-        _meeting.SetNotes(NotesText());
-        _notesSaved = NotesText();
+        _notesSaved = "";
+        SaveNotes();                                // gooit niet; lukt het niet, dan probeert de timer opnieuw
         _chunker = new Chunker(_meeting.AddChunk);
         _seenVersion = -1;
         _shownDocs.Clear();
@@ -1451,7 +1453,7 @@ public sealed partial class MainWindow : Window
         _recording = false;
         _stopped = true;
         UpdateButtons();
-        SaveNotes();                                // gooit niet; een fout staat in de statusbalk
+        SaveNotes();                                // gooit niet; de notities staan wel in het geheugen en komen dus in het verslag
         _meeting!.Finalize(OutputKind);
     }
 
@@ -1549,6 +1551,7 @@ public sealed partial class MainWindow : Window
         // vangnet; wie kan wachten op de gebruiker, roept eerst SaveWork aan (met opnieuw proberen)
         SaveNotes();
         SaveActionsNow();
+        _notesError = null;
         _player.Stop();
         _meeting?.Close();
         _meeting = null;
