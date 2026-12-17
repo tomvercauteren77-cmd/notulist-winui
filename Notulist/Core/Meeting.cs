@@ -46,6 +46,8 @@ public class Meeting
     public string OwnName { get; set; } = "";
     /// <summary>Vergaderreeks, of "".</summary>
     public string Series { get; set; } = "";
+    /// <summary>Wanneer de audio verwijderd werd (bewaartermijn), of null. Dan kan niet meer opnieuw getranscribeerd of nageluisterd worden.</summary>
+    public string? AudioDeleted { get; private set; }
     public List<string> Absent { get; private set; } = new();
     public string Notes { get; private set; } = "";
     public Dictionary<string, string> Outputs { get; } = new();   // soort -> .docx-pad
@@ -185,6 +187,7 @@ public class Meeting
             ["geschreven_door"] = new JsonObject(Writers.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))),
             ["app"] = "Notulist (WinUI) " + typeof(Meeting).Assembly.GetName().Version?.ToString(3),
         };
+        if (AudioDeleted != null) info["audio_verwijderd"] = AudioDeleted;
         lock (_lock) Util.WriteAtomic(Path.Combine(Dir, "info.json"), Util.Json(info));
     }
 
@@ -819,7 +822,7 @@ public class Meeting
     /// <summary>De eindtranscriptie opnieuw laten maken (bv. na het aanpassen van de deelnemers of de woordenlijst).</summary>
     public void RedoTranscript()
     {
-        if (Busy) return;
+        if (Busy || AudioDeleted != null) return;
         if (File.Exists(TranscriptPath)) File.Move(TranscriptPath, Path.Combine(Dir, "transcriptie.vorige.md"), true);
         Outputs.Remove("transcriptie");
         Finalize(null);
@@ -947,6 +950,7 @@ public class Meeting
             Created = DateTime.TryParse(S("aangemaakt"), out var cr) ? cr : Directory.GetCreationTime(dir),
             State = S("status") is { Length: > 0 } st ? st : "gestopt",
             Series = S("reeks"),
+            AudioDeleted = S("audio_verwijderd") is { Length: > 0 } ad ? ad : null,
             OwnName = S("eigen_microfoon"),
             Glossary = string.Join("\n", L("woordenlijst")),
             Participants = string.Join("\n", L("aanwezig")),

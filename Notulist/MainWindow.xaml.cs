@@ -180,6 +180,7 @@ public sealed partial class MainWindow : Window
         await OfferRecovery();
         if (await UpdateCheck()) return;      // update wordt geïnstalleerd: Notulist sluit af
         await StartupCheck();
+        await RetentionCleanup();
     }
 
     // ------------------------------------------------------------------ updates
@@ -570,6 +571,7 @@ public sealed partial class MainWindow : Window
         SeriesBox.ItemsSource = items;
         SeriesBox.SelectedIndex = Math.Max(0, items.IndexOf(Series.Current));
         _loading = was;
+        LoadArchiveScope();
     }
 
     /// <summary>Deelnemers, niet verwacht, woordenlijst en samenvatting/verslag van de huidige reeks (of de algemene).</summary>
@@ -708,6 +710,7 @@ public sealed partial class MainWindow : Window
         Add("Nieuwe reeks…", "", NewSeries, free);
         Add(cur != "" ? $"Reeks \"{cur}\" hernoemen…" : "Reeks hernoemen…", "", RenameSeries, free && cur != "");
         Add(cur != "" ? $"Reeks \"{cur}\" verwijderen" : "Reeks verwijderen", "", DeleteSeries, free && cur != "");
+        Add($"Opnames bewaren: {RetentionLabel(Archive.RetentionDays(cur)).ToLowerInvariant()}…", "\uE74D", EditRetention);
         SeriesMenu.Items.Add(new MenuFlyoutSeparator());
         Add("Laatste vergadering van de reeks openen", "",
             async () => { if (Series.LastMeetingDir(cur) is string d) await OpenMeeting(d); }, cur != "" && Series.LastMeetingDir(cur) != null);
@@ -1552,6 +1555,10 @@ public sealed partial class MainWindow : Window
         Show(NewBtn, m != null && _stopped);
         Show(RetryBtn, m != null && _failed > 0);
         Show(TranscriptTools, canDoc && m!.Outputs.ContainsKey("transcriptie"));
+        if (EditTranscriptBtn.IsChecked != true) RedoTranscriptBtn.IsEnabled = m?.AudioDeleted == null;
+        ToolTipService.SetToolTip(RedoTranscriptBtn, m?.AudioDeleted != null
+            ? "De opname is verwijderd (bewaartermijn): opnieuw transcriberen kan niet meer"
+            : "De transcriptie opnieuw laten maken met de huidige aanwezigen en woordenlijst");
         Show(ExtractActionsBtn, canDoc && hasOut);
         Show(SysLevelRow, _system != null);
     }
@@ -1797,7 +1804,7 @@ public sealed partial class MainWindow : Window
         if (_meeting is not { } m) return;
         var md = m.TranscriptMarkdown();
         var times = Timing.Estimate(md, m.Snapshot().Chunks);
-        Render.Transcript(TranscriptView, md, times, PlayAt);
+        Render.Transcript(TranscriptView, md, times, m.AudioDeleted == null ? PlayAt : null);
     }
 
     void ShowTranscriptEditor(bool on)
@@ -1806,7 +1813,8 @@ public sealed partial class MainWindow : Window
         EditTranscriptText.Text = on ? "Bewaren" : "Bewerken";
         Show(TranscriptEdit, on);
         Show(TranscriptScroll, !on);
-        SpeakersBtn.IsEnabled = RedoTranscriptBtn.IsEnabled = !on;
+        SpeakersBtn.IsEnabled = SpeakTimeBtn.IsEnabled = !on;
+        RedoTranscriptBtn.IsEnabled = !on && _meeting?.AudioDeleted == null;
     }
 
     async void EditTranscript_Click(object sender, RoutedEventArgs e)

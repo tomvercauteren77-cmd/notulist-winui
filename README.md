@@ -26,6 +26,15 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Nieuw in 2.11: archief, spreektijd en bewaartermijn
+
+- **Archief** (tabblad): zoeken in alle transcripties, verslagen, samenvattingen en notities (lokaal, zonder AI), met een
+  sprong naar het juiste moment in de opname. **Vraag stellen** laat de gekozen schrijver een vraag over meerdere
+  vergaderingen beantwoorden, met klikbare bronnen.
+- **Spreektijd** per deelnemer (tabblad Transcriptie), geschat uit de transcriptie.
+- **Bewaartermijn** per reeks (`series.<naam>.audio_dagen`) of zonder reeks (`audio_days`): de audio van afgewerkte
+  vergaderingen gaat na die termijn naar de prullenbak; transcriptie en verslag blijven.
+
 ## Nieuw in 2.10: betrouwbaarheid (technische review)
 
 - **Vergadering wisselen** (nieuw, openen, reeks, bestand inlezen): de live-verwerking van de vorige vergadering stopt

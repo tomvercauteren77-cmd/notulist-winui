@@ -127,6 +127,27 @@ Bij Voorbereiding > **Vergadering openen** kies je een recente vergadering of ee
 
 **Opname transcriberen…** maakt een vergadering van een bestaand audiobestand (wav, mp3, m4a).
 
+## Archief: zoeken en vragen over alle vergaderingen
+
+Het tabblad **Archief** doorzoekt alle vergaderingen in je gegevensmap. Kies rechts het bereik: *Alle vergaderingen*, één reeks, of *Zonder reeks*.
+
+- **Zoeken** (of Enter): vindt regels in transcripties, verslagen, samenvattingen en notities waarin al je zoekwoorden staan. Hoofdletters en accenten maken niet uit; zet een exacte zin "tussen aanhalingstekens". Dit gebruikt geen AI en stuurt niets door.
+- Klik een treffer: de vergadering gaat open en de opname speelt vanaf dat moment (▶ met het tijdstip). Een treffer in het verslag opent het verslag.
+- **Vraag stellen** (of Enter na een vraag met een vraagteken): de gekozen schrijver (Gemini, Claude of ChatGPT) beantwoordt je vraag op basis van de verslagen of samenvattingen en de passende regels uit de transcripties, bv. *wat besloten we vorig jaar over het budget?* Onder het antwoord staan de **bronnen**; klik er een om die vergadering (en dat moment) te openen.
+- Een vraag stuurt de verslagen en de gevonden transcriptieregels van de vergaderingen in het bereik naar de schrijver. Controleer belangrijke punten in de bron: ook hier kan de AI zich vergissen.
+
+### Spreektijd
+
+In het tabblad **Transcriptie** toont **Spreektijd** hoe lang elke deelnemer aan het woord was, met het aandeel in procent. Het is een schatting: per deel van ± 3 minuten wordt de tijd verdeeld naar het aantal woorden van elke spreker. Zet verkeerde sprekernamen eerst juist met *Sprekers hernoemen*.
+
+### Opnames bewaren (bewaartermijn)
+
+Met **⋯** naast de reeks > **Opnames bewaren** kies je hoelang de audio van afgewerkte vergaderingen blijft: altijd (standaard), 1 week, 1 maand, 3 of 6 maanden of 1 jaar. Zonder reeks geldt de keuze voor alle vergaderingen zonder reeks.
+
+- Daarna gaan opname.wav en de audiostukken bij het opstarten naar de **prullenbak**. Transcriptie, samenvatting, verslag, notities, acties en het zoeken blijven werken; naluisteren en opnieuw transcriberen kan dan niet meer.
+- Alleen vergaderingen met een transcriptie én een verslag of samenvatting komen in aanmerking, nooit de vergadering die open is.
+- Bij het instellen zie je eerst welke opnames er meteen weg zouden gaan.
+
 ## Instellingen
 
 Klik rechtsboven op het tandwiel of druk **Ctrl+,**. Wijzigingen gelden pas na **Bewaren**.
@@ -191,6 +212,7 @@ Liep er iets mis? Notulist probeert verder te werken en meldt "Er liep iets mis"
 | Audio, namen van aanwezigen, woordenlijst, stemvoorbeelden (alleen als *Stemvoorbeelden gebruiken* aan staat) | Google Gemini (transcriptie) |
 | Transcriptie, agenda, eigen notities, vorig verslag, open acties | De gekozen schrijver: Gemini, Anthropic (Claude) of OpenAI (ChatGPT) |
 | Transcriptie tot nu toe (assistent) | Anthropic of OpenAI, alleen als de assistent aan staat of je Nu vragen kiest |
+| Archief: vraag stellen | De gekozen schrijver krijgt de verslagen of samenvattingen en de passende transcriptieregels van de vergaderingen in het bereik. Zoeken blijft lokaal. |
 | Opname, transcriptie, verslagen, stemvoorbeelden | Alleen lokaal, in de map van de vergadering (Documenten\Notulist, of de map uit Instellingen). Wordt die map gesynchroniseerd (OneDrive), dan ook daar. |
 | API-sleutels | Windows-omgevingsvariabelen van jouw gebruiker; nooit in het logboek of in een bestand van Notulist |
 

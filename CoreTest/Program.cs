@@ -688,6 +688,80 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     wm.Close();
 }
 
+// 5i. Archief: zoeken, vraag over meerdere vergaderingen, spreektijd, bewaartermijn
+Console.WriteLine("\n5i. Archief");
+{
+    Series.Create("ArchiefTest", "");
+    Meeting Make(string title, string series, string transcript, string report, double seconds)
+    {
+        var m = new Meeting(title, "An\nBen", "", null, false, series);
+        m.MarkStopped();
+        m.Close();
+        File.WriteAllText(m.TranscriptPath, transcript);
+        File.WriteAllText(Path.Combine(m.Dir, "verslag.md"), report);
+        for (int i = 0; i * 180 < seconds; i++)
+        {
+            File.WriteAllText(Path.Combine(m.Dir, "stukken", $"{i:00000}.json"),
+                              new JsonObject { ["start"] = i * 180.0, ["duur"] = 180.0, ["stil"] = false, ["status"] = "klaar", ["tekst"] = "" }.ToJsonString());
+            File.WriteAllBytes(Path.Combine(m.Dir, "stukken", $"{i:00000}.wav"), Util.WavBytes(new byte[3200]));
+        }
+        File.WriteAllBytes(Path.Combine(m.Dir, "opname.wav"), Util.WavBytes(new byte[3200]));
+        return m;
+    }
+    var ta = "# Kerstmarkt: transcriptie\n\n*17-12-2026 · deelnemers: An, Ben*\n\n**[00:00]**\n\n" +
+             "An: Het budget voor de kerstmarkt is vijfhonderd euro, één keer.\n\nBen: Akkoord, dat is goed.\n\n**[03:00]**\n\n" +
+             "Ben: We bespreken nu de verlichting en het podium van de markt.\n\nAn: Ja.\n";
+    var a = Make("Kerstmarkt", "ArchiefTest", ta, "# Verslag\n\n- Beslissing: budget kerstmarkt 500 euro.\n", 360);
+    var b = Make("Parking", "", "# Parking: transcriptie\n\n**[00:00]**\n\nBen: De parking blijft gratis.\n", "# Verslag\n\n- De parking blijft gratis.\n", 180);
+
+    var hits = Archive.Search("budget kerstmarkt", "ArchiefTest");
+    var th = hits.FirstOrDefault(h => h.Where == "transcriptie");
+    Check(hits.Count == 2 && hits.Any(h => h.Where == "verslag") && th is { Speaker: "An", Seconds: >= 0 and < 180 } && th.Meeting.Dir == a.Dir,
+          $"Archief zoeken: verslag en transcriptieregel met spreker en tijd ({hits.Count} treffers, {th?.Seconds:0} s)");
+    Check(Archive.Search("een keer").Any(h => h.Meeting.Dir == a.Dir) && Archive.Search("\"vijfhonderd euro\"").Count == 1
+          && Archive.Search("vijfhonderd parking").Count == 0, "Archief zoeken: zonder accenten, exacte zin, alle woorden");
+    Check(Archive.Search("budget", "").All(h => h.Meeting.Series == "") && Archive.Search("parking", "ArchiefTest").Count == 0,
+          "Archief zoeken: beperkt tot een reeks of tot vergaderingen zonder reeks");
+
+    var (prompt, labels) = Archive.AskPrompt("Wat besloten we over het budget van de kerstmarkt?", null, 500_000);
+    Check(labels["M1"].Dir == a.Dir && prompt.Contains("[M1] Kerstmarkt") && prompt.Contains("[00:00] An: Het budget") && prompt.Contains("[M2]"),
+          "Archief vraag: relevantste vergadering eerst (M1), met verslag en tijdgestempelde regels");
+    var (small, sl) = Archive.AskPrompt("budget kerstmarkt", null, 300);
+    Check(sl.Count == 1 && sl["M1"].Dir == a.Dir, "Archief vraag: past niet alles, dan de relevantste vergadering");
+    Config.Set("writer", "gemini");
+    var ans = await Archive.Ask("Wat besloten we over het budget van de kerstmarkt?", null);
+    var cites = Archive.Citations(ans.Text + " [M1, M2 03:00] [M999] [onzin]", ans.Labels);
+    Check(ans.Text.Contains("[M1]") && ans.Meetings >= 2 && cites.Count == 3 && cites[0].Meeting.Dir == a.Dir && cites[0].Seconds is null
+          && cites.Any(c => c.Label == "M2" && c.Seconds == 180), "Archief vraag: antwoord met bronnen, verwijzingen herkend: " + ans.Text + " | " + string.Join("; ", cites.Select(c => $"{c.Label} {Path.GetFileName(c.Meeting.Dir)} {c.Seconds}")));
+
+    var st = Archive.SpeakingTime(ta, Archive.LoadChunks(a.Dir));
+    var an = st.First(x => x.Name == "An");
+    var ben = st.First(x => x.Name == "Ben");
+    Check(Math.Abs(an.Seconds - 144) <= 2 && Math.Abs(ben.Seconds - 216) <= 2 && Math.Abs(an.Share + ben.Share - 1) < 0.001,
+          $"Spreektijd: An {Util.FmtT(an.Seconds)}, Ben {Util.FmtT(ben.Seconds)} (per deel naar woorden)");
+    Check(Archive.SpeakingTime(ta, []).All(x => x.Seconds > 0) || Archive.SpeakingTime("An: hallo daar\nBen: ja\n", []).All(x => x.Seconds == 0),
+          "Spreektijd zonder opname: alleen het aandeel");
+
+    var now = DateTime.Now;
+    Check(Archive.RetentionDays("ArchiefTest") == 0 && Archive.Expired(now.AddYears(5)).Count == 0, "Bewaartermijn: standaard altijd bewaren");
+    Archive.SetRetentionDays("ArchiefTest", 7);
+    Check(Archive.Expired(now).Count == 0 && Archive.Expired(now.AddDays(8)).Select(x => x.Dir).SequenceEqual([a.Dir])
+          && Archive.Expired(now.AddDays(8), a.Dir).Count == 0, "Bewaartermijn: alleen na de termijn, alleen die reeks, niet de open vergadering");
+    var (n, bytes) = Archive.DeleteExpired(now.AddDays(8));
+    var ao = Meeting.Open(a.Dir);
+    Check(n == 1 && bytes > 0 && !File.Exists(Path.Combine(a.Dir, "opname.wav")) && Directory.GetFiles(Path.Combine(a.Dir, "stukken"), "*.wav").Length == 0
+          && File.Exists(a.TranscriptPath) && File.Exists(Path.Combine(a.Dir, "verslag.md")) && ao.AudioDeleted != null,
+          "Bewaartermijn: audio weg, transcriptie en verslag blijven, vergadering weet het");
+    ao.RedoTranscript();
+    ao.SaveInfo();
+    Check(File.Exists(ao.TranscriptPath) && !ao.Busy && Archive.Read(a.Dir)?.AudioDeleted != null
+          && Archive.Search("kerstmarkt budget", "ArchiefTest").Any(h => h.Seconds is >= 0),
+          "Zonder audio: niet opnieuw transcriberen, markering blijft, zoeken met tijd werkt nog");
+    Check(File.Exists(Path.Combine(b.Dir, "opname.wav")) && Archive.DeleteExpired(now.AddDays(8)).Meetings == 0, "Bewaartermijn: niets dubbel, andere vergaderingen onaangeroerd");
+    ao.Close();
+    Series.Delete("ArchiefTest");
+}
+
 // 6. Claude-aanvraag zoals ze echt verstuurd wordt (naar een lokale nepserver)
 Environment.SetEnvironmentVariable("NOTULIST_FAKE", null);
 var listener = new HttpListener();

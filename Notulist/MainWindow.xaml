@@ -365,6 +365,8 @@
                                     ToolTipService.ToolTip="Bv. alle spreekbeurten van Onbekend op naam van Bert zetten" />
                             <Button x:Name="RedoTranscriptBtn" Content="Opnieuw transcriberen" Click="RedoTranscript_Click"
                                     ToolTipService.ToolTip="De transcriptie opnieuw laten maken met de huidige aanwezigen en woordenlijst" />
+                            <Button x:Name="SpeakTimeBtn" Content="Spreektijd" Click="SpeakTime_Click" AutomationProperties.AutomationId="SpeakTime"
+                                    ToolTipService.ToolTip="Hoe lang elke deelnemer aan het woord was (geschat)" />
                             <TextBlock Text="klik ▶ om een passage na te luisteren" VerticalAlignment="Center" Margin="6,0,0,0"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
@@ -440,6 +442,55 @@
                         </StackPanel>
                         <ScrollViewer Grid.Row="1" Padding="16,8">
                             <StackPanel x:Name="AssistPanel" Spacing="10" />
+                        </ScrollViewer>
+                    </Grid>
+                </TabViewItem>
+                <TabViewItem x:Name="TabArchive" IsClosable="False" AutomationProperties.AutomationId="TabArchive">
+                    <TabViewItem.Header>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE721;" FontSize="13" />
+                            <TextBlock Text="Archief" />
+                        </StackPanel>
+                    </TabViewItem.Header>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Padding="16,10,16,0" Spacing="8">
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="ArchiveQuery" KeyDown="ArchiveQuery_KeyDown" AutomationProperties.AutomationId="ArchiveQuery"
+                                         PlaceholderText="Zoekwoorden (Enter), of een vraag, bv. wat besloten we over het budget?" />
+                                <ComboBox x:Name="ArchiveScope" Grid.Column="1" MinWidth="170" AutomationProperties.AutomationId="ArchiveScope" />
+                                <Button x:Name="ArchiveSearchBtn" Grid.Column="2" Click="ArchiveSearch_Click" AutomationProperties.AutomationId="ArchiveSearch"
+                                        ToolTipService.ToolTip="Zoeken in transcripties, verslagen, samenvattingen en notities (zonder AI)">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE721;" FontSize="13" />
+                                        <TextBlock Text="Zoeken" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="ArchiveAskBtn" Grid.Column="3" Click="ArchiveAsk_Click" AutomationProperties.AutomationId="ArchiveAsk"
+                                        ToolTipService.ToolTip="De AI beantwoordt je vraag op basis van de verslagen en transcripties, met bronnen">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE945;" FontSize="13" />
+                                        <TextBlock Text="Vraag stellen" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <ProgressRing x:Name="ArchiveBusy" IsActive="False" Width="18" Height="18" />
+                                <TextBlock x:Name="ArchiveHint" TextWrapping="Wrap" FontSize="13" VerticalAlignment="Center"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="ArchiveHint" />
+                            </StackPanel>
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="1">
+                            <StackPanel x:Name="ArchivePanel" Spacing="4" Margin="16,8" />
                         </ScrollViewer>
                     </Grid>
                 </TabViewItem>
