@@ -125,10 +125,29 @@ public static class Actions
         var fake = "{\"nieuw\": [{\"soort\": \"actie\", \"wat\": \"(testmodus) offerte maken\", \"wie\": \"An\", \"tegen\": \"volgende week\"}, " +
                    "{\"soort\": \"beslissing\", \"wat\": \"(testmodus) budget goedgekeurd\"}], \"opvolging\": [" +
                    string.Join(",", carried.Take(1).Select(c => $"{{\"id\": \"{c.Id}\", \"status\": \"afgerond\", \"opmerking\": \"(testmodus) gedaan\"}}")) + "]}";
-        var (outp, finish) = await Gemini.GenerateFull(Config.Str("live_model"), new JsonArray(Gemini.Text(prompt.ToString())),
+        // dezelfde dienst als die het verslag schreef: het verslag (met notities, agenda, vorig verslag) gaat niet
+        // ongevraagd naar een tweede dienst
+        string outp;
+        bool cut;
+        if (Writer.IsClaude)
+        {
+            outp = await Claude.Write(prompt.ToString(), effort: "low", maxTokens: 8192, fake: fake);
+            cut = outp.EndsWith(Claude.Truncated);
+        }
+        else if (Writer.IsOpenAI)
+        {
+            outp = await ChatGpt.Write(prompt.ToString(), effort: "low", maxTokens: 8192, fake: fake);
+            cut = outp.EndsWith(Claude.Truncated);
+        }
+        else
+        {
+            string finish;
+            (outp, finish) = await Gemini.GenerateFull(Config.Str("live_model"), new JsonArray(Gemini.Text(prompt.ToString())),
                                                        thinking: 1024, timeoutSec: 120, maxTokens: 8192, json: true, fake: fake);
+            cut = finish == "MAX_TOKENS";
+        }
         // afgekapte JSON kan geldig lijken (bv. een korte lijst "nieuw") en zou dan acties laten verdwijnen
-        if (finish == "MAX_TOKENS") throw new AiException("Acties: het antwoord is afgekapt (maximale lengte).");
+        if (cut) throw new AiException("Acties: het antwoord is afgekapt (maximale lengte).");
         return Merge(m, current, outp);
     }
 

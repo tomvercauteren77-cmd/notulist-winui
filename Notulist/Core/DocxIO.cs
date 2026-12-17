@@ -202,8 +202,10 @@ public static class DocxIO
                   "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>" + body +
                   "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" " +
                   "w:left=\"1134\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>";
-        if (File.Exists(path)) File.Delete(path);
-        using (var z = ZipFile.Open(path, ZipArchiveMode.Create))
+        // eerst volledig naast het oude bestand schrijven, pas dan vervangen: een mislukte schrijfbeurt laat de vorige .docx staan
+        var tmp = path + ".tmp";
+        if (File.Exists(tmp)) File.Delete(tmp);
+        using (var z = ZipFile.Open(tmp, ZipArchiveMode.Create))
         {
             void Put(string name, string content)
             {
@@ -217,6 +219,7 @@ public static class DocxIO
             Put("word/styles.xml", Styles);
             Put("docProps/core.xml", string.Format(Core, Esc(title)));
         }
+        File.Move(tmp, path, true);
         return path;
     }
 }

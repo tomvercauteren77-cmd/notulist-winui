@@ -660,13 +660,48 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     Breaker.Quota("Proef");
     bool blocked = false, probe2 = false;
     await Task.Delay(350);
-    Breaker.Enter("Proef");                                  // proefaanvraag; die mislukt door een netwerkfout (geen Success/Quota)
+    var probe1 = Breaker.Enter("Proef");                                  // proefaanvraag; die mislukt door een netwerkfout (geen Success/Quota)
     try { Breaker.Enter("Proef"); } catch (AiException) { blocked = true; }
     await Task.Delay(350);
-    try { Breaker.Enter("Proef"); probe2 = true; } catch (AiException) { }
-    Breaker.Success("Proef");
+    long t2 = 0;
+    try { t2 = Breaker.Enter("Proef"); probe2 = true; } catch (AiException) { }
+    Breaker.Success("Proef", t2);
     Check(blocked && probe2 && Breaker.PausedUntil("Proef") is null, "R02 Quotum: na een mislukte proefaanvraag volgt vanzelf een nieuwe, daarna herstel");
     Breaker.Reset();
+
+    // 2.11.2 (review ChatGPT): een aanvraag die vertrok vóór de quotumfout, heft de pauze bij succes niet op
+    Breaker.Reset();
+    var early = Breaker.Enter("Race");
+    Breaker.Quota("Race");
+    Breaker.Success("Race", early);
+    var stillPaused = Breaker.PausedUntil("Race") != null;
+    await Task.Delay(350);
+    var probeA = Breaker.Enter("Race");
+    await Task.Delay(350);
+    Breaker.Enter("Race");                                   // trage proef A; na de termijn vertrekt proef B
+    Breaker.Quota("Race");                                   // B: quotum nog altijd op
+    Breaker.Success("Race", probeA);                         // A komt laat terug: mag B's nieuwe pauze niet wissen
+    Check(stillPaused && Breaker.PausedUntil("Race") != null, "Quotum: een succes van vóór de quotumfout heft de pauze niet op");
+    Breaker.Reset();
+
+    // 2.11.2: een leeg live-antwoord voor een stuk met spraak is geen "klaar"
+    Gemini.FakeResponse = (_, parts) => parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData")) ? ("", "STOP") : null;
+    var lv = Recorded("Leeg live", 12, 23);
+    await Idle(lv);
+    Gemini.FakeResponse = null;
+    var lvs = lv.Snapshot().Chunks.Where(c => c.Status != "stil").ToList();
+    Check(lvs.Count > 0 && lvs.All(c => c.Status == "fout"), "Live: leeg antwoord voor een stuk met spraak telt niet als klaar: " +
+          string.Join(",", lvs.Select(c => c.Status)));
+    lv.Close();
+
+    // 2.11.2: acties met de gekozen schrijver, niet stilzwijgend via Gemini
+    Config.Set("writer", "openai");
+    var aw = new Meeting("Acties ChatGPT", "An", "", null, false);
+    int gBefore = Gemini.Requests;
+    await aw.ExtractActions("# Verslag\n- An maakt een offerte");
+    Check(Gemini.Requests == gBefore && aw.GetActions().Count == 2, "Acties: met ChatGPT als schrijver gaat het verslag niet naar Gemini");
+    Config.Set("writer", "gemini");
+    aw.Close();
 
     // R05: leeg antwoord voor een deel met spraak is geen stilte; leeg zonder afsluitreden is een fout
     Config.Set("final_group_seconds", 5);
@@ -831,6 +866,36 @@ Console.WriteLine("\n5i. Archief");
           "R04 Verwijderde reeks: haar opnames blijven, ook met een kortere algemene termijn");
     Config.Set("audio_days", 0);
     Series.Create("ArchiefTest", "");
+    // 2.11.2: bewaren van instellingen, een verslag en een reeks mislukt zichtbaar en laat het oude staan
+    var cfgTmp = Config.Path + ".tmp";
+    Directory.CreateDirectory(cfgTmp);                       // het tijdelijke bestand kan niet geschreven worden
+    var before = Config.Int("audio_days");
+    var okSet = Config.Set("audio_days", 30);
+    Check(!okSet && Config.Int("audio_days") == before && Config.LastError != null && !Archive.SetRetentionDays("", 30),
+          "Instellingen: bewaren mislukt = false, waarde in het geheugen ongewijzigd: " + Config.LastError);
+    Directory.Delete(cfgTmp);
+    Check(Config.Set("audio_days", 0) && Config.LastError is null, "Instellingen: daarna weer bewaard");
+    Check(!Series.Set("BestaatNiet", "audio_dagen", JsonValue.Create(7)) && !Series.Exists("BestaatNiet"),
+          "Reeks: instelling van een onbekende reeks maakt die niet opnieuw aan");
+    var dx = Path.Combine(a.Dir, "test.docx");
+    DocxIO.MarkdownToDocx("# Oud\n\nversie 1", dx, "oud");
+    var oldBytes = File.ReadAllBytes(dx);
+    Directory.CreateDirectory(dx + ".tmp");
+    bool dxFailed = false;
+    try { DocxIO.MarkdownToDocx("# Nieuw", dx, "nieuw"); } catch (Exception) { dxFailed = true; }
+    Directory.Delete(dx + ".tmp");
+    Check(dxFailed && File.ReadAllBytes(dx).SequenceEqual(oldBytes), "Verslag (.docx): mislukte schrijfbeurt laat het vorige bestand staan");
+    // gedeeltelijk hernoemen wordt gemeld en kan opnieuw
+    var ro = Make("Alleen-lezen", "ArchiefTest", ta, "# Verslag\n\n- z\n", 180);
+    var roInfo = Path.Combine(ro.Dir, "info.json");
+    File.SetAttributes(roInfo, FileAttributes.ReadOnly);
+    var failedRen = Series.Rename("ArchiefTest", "ArchiefTest2");
+    File.SetAttributes(roInfo, FileAttributes.Normal);
+    var retry = Archive.RenameSeries("ArchiefTest", "ArchiefTest2");
+    Check(failedRen is { Count: 1 } && failedRen[0] == ro.Dir && retry.Failed.Count == 0 && retry.Done == 1
+          && Archive.Read(ro.Dir)?.Series == "ArchiefTest2", "Reeks hernoemen: niet aangepaste vergadering gemeld, opnieuw proberen lukt");
+    Series.Rename("ArchiefTest2", "ArchiefTest");
+
     // R07: gekozen schrijver niet beschikbaar: geen stille omschakeling naar een andere dienst
     var oldKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
     Environment.SetEnvironmentVariable("OPENAI_API_KEY", null);

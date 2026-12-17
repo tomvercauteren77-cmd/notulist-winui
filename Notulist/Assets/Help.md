@@ -146,7 +146,7 @@ Met **⋯** naast de reeks > **Opnames bewaren** kies je hoelang de audio van af
 
 - Daarna gaan opname.wav en de audiostukken bij het opstarten naar de **prullenbak**. Transcriptie, samenvatting, verslag, notities, acties en het zoeken blijven werken; naluisteren en opnieuw transcriberen kan dan niet meer.
 - Alleen vergaderingen met een **volledige** transcriptie én een verslag of samenvatting komen in aanmerking, nooit de vergadering die open is. Staat er in de transcriptie een **Let op:**-regel, een ontbrekend of afgekapt deel of alleen live-tekst, dan blijft de audio: die is nodig om opnieuw te transcriberen.
-- Een reeks hernoemen past ook de eerdere vergaderingen van die reeks aan (archief en bewaartermijn volgen mee). Van een verwijderde reeks blijven de opnames bewaard; de termijn voor vergaderingen zonder reeks geldt er niet voor.
+- Een reeks hernoemen past ook de eerdere vergaderingen van die reeks aan (archief en bewaartermijn volgen mee). Lukt dat voor een vergadering niet (bestand open of alleen-lezen), dan meldt Notulist welke en kun je opnieuw proberen; tot dan blijft haar opname bewaard. Van een verwijderde reeks blijven de opnames bewaard; de termijn voor vergaderingen zonder reeks geldt er niet voor.
 - Bij het instellen zie je eerst welke opnames er meteen weg zouden gaan.
 
 ## Instellingen
@@ -212,6 +212,7 @@ Liep er iets mis? Notulist probeert verder te werken en meldt "Er liep iets mis"
 |---|---|
 | Audio, namen van aanwezigen, woordenlijst, stemvoorbeelden (alleen als *Stemvoorbeelden gebruiken* aan staat) | Google Gemini (transcriptie) |
 | Transcriptie, agenda, eigen notities, vorig verslag, open acties | De gekozen schrijver: Gemini, Anthropic (Claude) of OpenAI (ChatGPT) |
+| Verslag of samenvatting (om de acties en beslissingen eruit te halen) | Dezelfde gekozen schrijver |
 | Transcriptie tot nu toe (assistent) | Anthropic of OpenAI, alleen als de assistent aan staat of je Nu vragen kiest |
 | Archief: vraag stellen | De gekozen schrijver krijgt de verslagen of samenvattingen en de passende transcriptieregels van de vergaderingen in het bereik. Zoeken blijft lokaal. |
 | Opname, transcriptie, verslagen, stemvoorbeelden | Alleen lokaal, in de map van de vergadering (Documenten\Notulist, of de map uit Instellingen). Wordt die map gesynchroniseerd (OneDrive), dan ook daar. |

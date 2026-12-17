@@ -180,6 +180,9 @@ public sealed partial class MainWindow : Window
         await OfferRecovery();
         if (await UpdateCheck()) return;      // update wordt geïnstalleerd: Notulist sluit af
         await StartupCheck();
+        if (Config.Damaged is { } bad)
+            await Info("Instellingen onleesbaar", "Het bestand met de instellingen was beschadigd; Notulist start met de standaardinstellingen. " +
+                       $"Een kopie van het beschadigde bestand staat in:\n{bad}");
         await RetentionCleanup();
         // deze versie start goed: de terugvaloptie mag weg, maar pas na een minuut (install.ps1 kijkt de eerste 10 s na
         // of de nieuwe versie blijft draaien, en zet anders de vorige terug)
@@ -768,7 +771,12 @@ public sealed partial class MainWindow : Window
     {
         var cur = Series.Current;
         if (cur == "" || await AskName("Reeks hernoemen", cur) is not string n || n == cur) return;
-        Series.Rename(cur, n);
+        if (Series.Rename(cur, n) is not { } failed)
+        {
+            await Info("Reeks niet hernoemd", $"De reeks \"{cur}\" kon niet hernoemd worden" +
+                       (Config.LastError is { } why ? $" ({why})" : " (die naam bestaat al)") + ". Er is niets gewijzigd.");
+            return;
+        }
         if (_meeting is { } om && om.Series == cur)
         {
             om.Series = n;                       // anders zet SaveInfo de oude naam terug
@@ -776,6 +784,21 @@ public sealed partial class MainWindow : Window
         }
         LoadSeriesList();
         LoadScoped();
+        // vergaderingen die hun oude reeksnaam hielden: zichtbaar melden en opnieuw laten proberen (hun opnames blijven
+        // intussen bewaard, want de oude reeks bestaat niet meer)
+        while (failed.Count > 0)
+        {
+            var names = string.Join("\n", failed.Take(8).Select(d => "• " + Path.GetFileName(d))) + (failed.Count > 8 ? $"\n… en {failed.Count - 8} meer" : "");
+            if (!await Ask("Niet alle vergaderingen aangepast",
+                           $"{failed.Count} vergadering(en) staan nog onder de oude naam \"{cur}\" (het bestand info.json kon niet " +
+                           $"geschreven worden, bv. omdat het open staat of alleen-lezen is):\n\n{names}\n\nZe ontbreken onder \"{n}\" in het archief; " +
+                           "hun opnames blijven bewaard. Los het op en probeer opnieuw.", "Opnieuw proberen", "Later"))
+            {
+                SetStatus($"⚠ Reeks hernoemd naar {n}, maar {failed.Count} vergadering(en) staan nog onder \"{cur}\"");
+                return;
+            }
+            failed = await Task.Run(() => Archive.RenameSeries(cur, n).Failed);
+        }
         SetStatus($"✓ Reeks hernoemd naar {n}");
     }
 

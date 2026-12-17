@@ -93,7 +93,7 @@ public class Meeting
             foreach (var (k, v) in docs)
             {
                 Docs[k] = v;
-                File.WriteAllText(Path.Combine(Dir, k + ".md"), v);
+                Util.WriteAtomic(Path.Combine(Dir, k + ".md"), v);
             }
         if (carried is { Count: > 0 })
         {
@@ -198,7 +198,7 @@ public class Meeting
         if (text != null)
         {
             Docs[kind] = text;
-            File.WriteAllText(Path.Combine(Dir, kind + ".md"), text);
+            Util.WriteAtomic(Path.Combine(Dir, kind + ".md"), text);
         }
         else Docs.Remove(kind);
         SaveInfo();
@@ -438,6 +438,8 @@ public class Meeting
                     Prompts.TranscribeParts(wav, Participants, Glossary, voices, Context(seq),
                                             labels: voices.Count > 0 || tags != null, channels: tags, ownName: OwnName),
                     thinking: 0, timeoutSec: 45, maxTokens: 1024, attempts: 2, ct: _life.Token).GetAwaiter().GetResult();
+                // stille stukken komen hier niet (status "stil"): een leeg antwoord is dus een mislukking, geen stilte
+                if (text.Trim() == "") throw new AiException("leeg antwoord voor een stuk met spraak");
                 lock (_lock)
                 {
                     c.Text = Util.ApplyGlossary(Util.CleanTranscript(text, SpeakerNames()), Glossary);
@@ -869,7 +871,7 @@ public class Meeting
                    $"{(Util.Names(Participants) is { Count: > 0 } p ? string.Join(", ", p) : "-")}*\n\n" + note + text;
         else if (note != "")
             text = Regex.IsMatch(text, @"^# ") ? Regex.Replace(text, @"^(# [^\n]*\n)\n?", "$1\n" + note.Replace("$", "$$")) : note + text;
-        File.WriteAllText(Path.Combine(Dir, kind + ".md"), text + "\n");
+        Util.WriteAtomic(Path.Combine(Dir, kind + ".md"), text + "\n");   // nooit een half overschreven verslag
         // geen : / \ * ? " < > | in de bestandsnaam (de standaardtitel bevat een uur, bv. 14:30)
         var safe = Regex.Replace(Title, @"[<>:""/\\|?*\x00-\x1F]", "-").Trim(' ', '.');
         if (safe.Length > 60) safe = safe[..60].Trim(' ', '.');

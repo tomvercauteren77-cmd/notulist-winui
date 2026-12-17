@@ -27,6 +27,14 @@ $shortcutDirs = @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:APPDA
 
 function Write-Step($t) { Write-Host "`n> $t" -ForegroundColor Cyan }
 
+# Hernoemen met enkele nieuwe pogingen: een virusscanner of de indexering houdt net gekopieerde bestanden soms even vast.
+function Rename-Retry($path, $leaf) {
+    for ($i = 1; ; $i++) {
+        try { Rename-Item $path $leaf -ErrorAction Stop; return }
+        catch { if ($i -ge 10) { throw }; Start-Sleep -Milliseconds 700 }
+    }
+}
+
 function Ask-Key($var, $what, $url, $extra) {
     if ([Environment]::GetEnvironmentVariable($var, 'User')) { Write-Host "Er is al een sleutel ingesteld ($var)."; return }
     Write-Host "Maak een sleutel op $url"
@@ -110,15 +118,15 @@ if (-not (Test-Path (Join-Path $new 'Notulist.exe')) -or $got -lt $want) {
     throw "Kopiëren onvolledig ($got van $want bestanden); de vorige versie blijft staan."
 }
 if (Test-Path $InstallDir) {
-    try { Rename-Item $InstallDir (Split-Path -Leaf $old) }
+    try { Rename-Retry $InstallDir (Split-Path -Leaf $old) }
     catch {
         Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
         throw "De huidige versie is nog in gebruik ($($_.Exception.Message)). Sluit Notulist en probeer opnieuw; er is niets gewijzigd."
     }
 }
-try { Rename-Item $new (Split-Path -Leaf $InstallDir) }
+try { Rename-Retry $new (Split-Path -Leaf $InstallDir) }
 catch {
-    if (Test-Path $old) { Rename-Item $old (Split-Path -Leaf $InstallDir) }
+    if (Test-Path $old) { Rename-Retry $old (Split-Path -Leaf $InstallDir) }
     throw "Vervangen mislukt ($_); de vorige versie is teruggezet."
 }
 # De vorige versie blijft als ".vorige" staan tot de nieuwe goed opgestart is (Notulist ruimt ze dan zelf op).
@@ -149,17 +157,36 @@ if (-not $NoKey) {
 
 if ($Start) {
     Write-Host "`nKlaar! Notulist $ver start opnieuw." -ForegroundColor Green
-    $np = Start-Process (Join-Path $InstallDir 'Notulist.exe') -WorkingDirectory $InstallDir -PassThru
-    # start de nieuwe versie niet (ze sluit binnen 10 s af), dan de vorige terugzetten en die starten
-    if ($np.WaitForExit(10000) -and (Test-Path $old)) {
-        Write-Host "De nieuwe versie start niet (code $($np.ExitCode)); de vorige versie wordt teruggezet." -ForegroundColor Yellow
+    # De vorige versie terugzetten en starten. Mislukt het terugzetten halverwege, dan komt de nieuwe versie terug op
+    # haar plaats, zodat er altijd een Notulist in de installatiemap staat, en zeggen we waar de vorige staat.
+    function Restore-Previous([string]$why) {
+        Write-Host "$why; de vorige versie wordt teruggezet." -ForegroundColor Yellow
         $bad = "$InstallDir.mislukt"
-        if (Test-Path $bad) { Remove-Item -Recurse -Force $bad }
-        Rename-Item $InstallDir (Split-Path -Leaf $bad)
-        Rename-Item $old (Split-Path -Leaf $InstallDir)
-        Start-Process (Join-Path $InstallDir 'Notulist.exe') -WorkingDirectory $InstallDir
+        try {
+            if (Test-Path $bad) { Remove-Item -Recurse -Force $bad }
+            if (Test-Path $InstallDir) { Rename-Retry $InstallDir (Split-Path -Leaf $bad) }
+            Rename-Retry $old (Split-Path -Leaf $InstallDir)
+        } catch {
+            $msg = $_.Exception.Message
+            if (-not (Test-Path $InstallDir) -and (Test-Path $bad)) {
+                try { Rename-Retry $bad (Split-Path -Leaf $InstallDir) } catch { }
+            }
+            Read-Host "Terugzetten mislukt ($msg). De vorige versie staat nog in $old. Druk Enter om te sluiten"
+            exit 1
+        }
+        try { Start-Process (Join-Path $InstallDir 'Notulist.exe') -WorkingDirectory $InstallDir } catch { }
         Read-Host 'De update is niet gelukt; je werkt verder met de vorige versie. Druk Enter om te sluiten'
         exit 1
+    }
+    # start de nieuwe versie niet (Windows weigert ze, of ze sluit binnen 10 s af), dan de vorige terugzetten
+    $np = $null
+    try { $np = Start-Process (Join-Path $InstallDir 'Notulist.exe') -WorkingDirectory $InstallDir -PassThru }
+    catch {
+        if (Test-Path $old) { Restore-Previous "De nieuwe versie kan niet gestart worden ($($_.Exception.Message))" }
+        throw
+    }
+    if ($np.WaitForExit(10000) -and (Test-Path $old)) {
+        Restore-Previous "De nieuwe versie start niet (code $($np.ExitCode))"
     }
 } else {
     Write-Host "`nKlaar! Start Notulist via de snelkoppeling op het bureaublad of in het Startmenu." -ForegroundColor Green

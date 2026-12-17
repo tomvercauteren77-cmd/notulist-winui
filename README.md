@@ -26,6 +26,22 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Nieuw in 2.11.2: code-review door ChatGPT
+
+- **Verslagen, documenten en instellingen** worden atomair geschreven: een crash of volle schijf laat nooit een half
+  bestand achter, en de vorige .docx blijft staan tot de nieuwe volledig is.
+- **Instellingen**: mislukt het bewaren, dan wordt dat gemeld en blijft de oude waarde (geen opnames verwijderen op basis
+  van een termijn die niet bewaard is). Een onleesbare `config.json` wordt eerst apart gezet (`config.beschadigd-….json`)
+  en gemeld, in plaats van bij de volgende wijziging overschreven.
+- **Reeks hernoemen**: vergaderingen die niet aangepast konden worden, worden gemeld, met opnieuw proberen. Een instelling
+  van een onbestaande reeks maakt die niet meer opnieuw aan.
+- **Gemini**: een antwoord zonder afsluitreden telt niet als volledig; een leeg live-antwoord voor een stuk met spraak
+  ook niet.
+- **Quotumpauze**: alleen een aanvraag die na de quotumfout vertrok, kan de pauze opheffen.
+- **Acties** worden door dezelfde gekozen schrijver uit het verslag gehaald (niet langer altijd door Gemini).
+- **Installatie**: ook als Windows de nieuwe versie weigert te starten, komt de vorige terug; hernoemen probeert enkele
+  keren opnieuw (virusscanner).
+
 ## Nieuw in 2.11.1: tweede technische review
 
 - **Reeks nieuw of verwijderen** bewaart eerst audio die nog niet op schijf staat (zoals bij wisselen); lukt dat niet,

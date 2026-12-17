@@ -53,8 +53,26 @@ public static class Config
             if (File.Exists(Path))
                 _data = JsonNode.Parse(File.ReadAllText(Path)) as JsonObject ?? new();
         }
-        catch (Exception e) { Log.Write("config.json onleesbaar: " + e.Message); }
+        catch (Exception e)
+        {
+            // niet stilzwijgend met lege instellingen verder en het bestand bij de volgende wijziging overschrijven:
+            // eerst apart zetten, zodat reeksen, deelnemers en woordenlijsten terug te halen zijn
+            Log.Write("config.json onleesbaar: " + e.Message);
+            try
+            {
+                Damaged = System.IO.Path.ChangeExtension(Path, $".beschadigd-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+                File.Copy(Path, Damaged, true);
+                Log.Write("onleesbare instellingen bewaard als " + Damaged);
+            }
+            catch (Exception c) { Log.Write("onleesbare config.json niet apart gezet: " + c.Message); }
+        }
     }
+
+    /// <summary>Was config.json bij het opstarten onleesbaar: waar de kopie ervan staat (om te melden).</summary>
+    public static string? Damaged { get; private set; }
+
+    /// <summary>Waarom het laatste bewaren mislukte (null als het lukte).</summary>
+    public static string? LastError { get; private set; }
 
     static JsonNode? Get(string key)
     {
@@ -78,25 +96,41 @@ public static class Config
     public static string DataDir =>
         Environment.GetEnvironmentVariable("NOTULIST_DATA") is { Length: > 0 } d ? d : Str("data_dir");
 
-    public static void Set(string key, JsonNode? value)
+    /// <summary>
+    /// Instelling bewaren. Atomair (een crash laat nooit een half bestand achter). Lukt het bewaren niet, dan blijft ook
+    /// de waarde in het geheugen ongewijzigd en is het resultaat false (reden in <see cref="LastError"/>): wie daarna iets
+    /// onomkeerbaars doet (opnames verwijderen), moet dat nakijken.
+    /// </summary>
+    public static bool Set(string key, JsonNode? value)
     {
         lock (Lock)
         {
+            var had = _data.TryGetPropertyValue(key, out var old);
+            if (old != null) _data.Remove(key);              // loskoppelen, om terug te kunnen zetten
             _data[key] = value;
             try
             {
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
-                File.WriteAllText(Path, _data.ToJsonString(new JsonSerializerOptions
+                Util.WriteAtomic(Path, _data.ToJsonString(new JsonSerializerOptions
                 {
                     WriteIndented = true,
                     Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
                 }));
+                LastError = null;
+                return true;
             }
-            catch (Exception e) { Log.Write("config.json bewaren mislukt: " + e.Message); }
+            catch (Exception e)
+            {
+                _data.Remove(key);
+                if (had) _data[key] = old;
+                LastError = e.Message;
+                Log.Write("config.json bewaren mislukt: " + e.Message);
+                return false;
+            }
         }
     }
 
-    public static void Set(string key, IEnumerable<string> list) =>
+    public static bool Set(string key, IEnumerable<string> list) =>
         Set(key, new JsonArray(list.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()));
 
     public static JsonObject Models() => new()

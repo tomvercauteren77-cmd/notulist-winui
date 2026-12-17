@@ -27,14 +27,19 @@ public static class Series
         set => Config.Set("series_current", value);
     }
 
-    public static void Set(string name, string key, JsonNode? value)
+    /// <summary>Instelling van een bestaande reeks. Een onbekende (hernoemde of verwijderde) reeks wordt niet opnieuw aangemaakt.</summary>
+    public static bool Set(string name, string key, JsonNode? value)
     {
         var all = All();
-        var s = all[name] as JsonObject ?? new JsonObject();
+        if (all[name] is not JsonObject s)
+        {
+            Log.Write($"reeks \"{name}\" bestaat niet (meer): {key} niet bewaard");
+            return false;
+        }
         all[name] = null;            // loskoppelen voor we het opnieuw toevoegen
         s[key] = value?.DeepClone();
         all[name] = s;
-        Config.Set("series", all);
+        return Config.Set("series", all);
     }
 
     /// <summary>Nieuwe reeks, gevuld met de huidige instellingen (deelnemers, woordenlijst ...).</summary>
@@ -48,17 +53,18 @@ public static class Series
         Config.Set("series", all);
     }
 
-    public static void Rename(string old, string name)
+    /// <returns>null als de reeks zelf niet hernoemd kon worden; anders de vergaderingen die hun oude reeksnaam hielden</returns>
+    public static List<string>? Rename(string old, string name)
     {
         var all = All();
-        if (all[old] is not JsonObject s || all.ContainsKey(name)) return;
+        if (all[old] is not JsonObject s || all.ContainsKey(name)) return null;
         all.Remove(old);
         all[name] = s;
-        Config.Set("series", all);
+        if (!Config.Set("series", all)) return null;
         if (Config.Str("series_current") == old) Current = name;
         // ook de vergaderingen van de reeks: anders vindt het archief ze niet meer onder de nieuwe naam en geldt er
         // een andere bewaartermijn voor hun opnames
-        Archive.RenameSeries(old, name);
+        return Archive.RenameSeries(old, name).Failed;
     }
 
     public static void Delete(string name)

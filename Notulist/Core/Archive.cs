@@ -380,10 +380,12 @@ public static class Archive
     }
 
     /// <summary>De reeksnaam in info.json van alle vergaderingen van die reeks aanpassen. Geeft het aantal.</summary>
-    public static int RenameSeries(string old, string name)
+    /// <returns>aantal aangepaste vergaderingen, en de mappen die niet aangepast konden worden (opnieuw proberen kan: idempotent)</returns>
+    public static (int Done, List<string> Failed) RenameSeries(string old, string name)
     {
         int n = 0;
-        if (!Directory.Exists(Config.DataDir)) return 0;
+        var failed = new List<string>();
+        if (!Directory.Exists(Config.DataDir)) return (0, failed);
         foreach (var d in Directory.GetDirectories(Config.DataDir))
         {
             var p = Path.Combine(d, "info.json");
@@ -394,17 +396,15 @@ public static class Archive
                 Util.WriteAtomic(p, Util.Json(info));
                 n++;
             }
-            catch (Exception e) { Log.Write($"reeks hernoemen: {Path.GetFileName(d)} niet aangepast: {e.Message}"); }
+            catch (Exception e) { Log.Write($"reeks hernoemen: {Path.GetFileName(d)} niet aangepast: {e.Message}"); failed.Add(d); }
         }
-        Log.Write($"reeks \"{old}\" hernoemd naar \"{name}\" in {n} vergadering(en)");
-        return n;
+        Log.Write($"reeks \"{old}\" hernoemd naar \"{name}\" in {n} vergadering(en)" + (failed.Count > 0 ? $", {failed.Count} niet aangepast" : ""));
+        return (n, failed);
     }
 
-    public static void SetRetentionDays(string series, int days)
-    {
-        if (series != "") Series.Set(series, "audio_dagen", JsonValue.Create(Math.Max(0, days)));
-        else Config.Set("audio_days", Math.Max(0, days));
-    }
+    /// <summary>Geeft false als de termijn niet bewaard kon worden (dan niets verwijderen).</summary>
+    public static bool SetRetentionDays(string series, int days) =>
+        series != "" ? Series.Set(series, "audio_dagen", JsonValue.Create(Math.Max(0, days))) : Config.Set("audio_days", Math.Max(0, days));
 
     static IEnumerable<string> AudioFiles(string dir)
     {

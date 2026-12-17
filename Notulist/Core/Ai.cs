@@ -80,6 +80,9 @@ public static class Breaker
 
     record State(DateTime Until, int Fails, bool Probing);
     static readonly Dictionary<string, State> S = new();
+    // per dienst een teller die bij elke quotumfout ophoogt: een aanvraag die vertrok vóór die fout, bewijst bij succes niet
+    // dat het quotum terug is en mag de pauze dus niet opheffen
+    static readonly Dictionary<string, long> Epoch = new();
     static readonly object L = new();
 
     /// <summary>Tot wanneer deze dienst gepauzeerd is, of null.</summary>
@@ -88,12 +91,16 @@ public static class Breaker
         lock (L) return S.TryGetValue(service, out var s) ? s.Until : null;
     }
 
-    /// <summary>Mag er een aanvraag naar deze dienst? Zo niet: een AiException (tijdelijk, quotum) zonder iets te versturen.</summary>
-    public static void Enter(string service)
+    /// <summary>
+    /// Mag er een aanvraag naar deze dienst? Zo niet: een AiException (tijdelijk, quotum) zonder iets te versturen.
+    /// Geeft een kaartje terug voor <see cref="Success"/>.
+    /// </summary>
+    public static long Enter(string service)
     {
         lock (L)
         {
-            if (!S.TryGetValue(service, out var s)) return;
+            var ticket = Epoch.GetValueOrDefault(service);
+            if (!S.TryGetValue(service, out var s)) return ticket;
             var now = DateTime.Now;
             // Eén verkenner tegelijk; de rest wacht. Zijn "Until" is een termijn: mislukt hij zonder uitsluitsel (netwerkfout,
             // geannuleerd, vergadering gesloten), dan mag na die termijn vanzelf een nieuwe proef, zodat niets blijft hangen.
@@ -101,17 +108,18 @@ public static class Breaker
             {
                 S[service] = s with { Probing = true, Until = now + BaseDelay };
                 Log.Write($"{service}: pauze voorbij, één proefaanvraag");
-                return;
+                return ticket;
             }
             throw new AiException($"{service}: tegoed of quotum op; Notulist pauzeert de aanvragen tot {s.Until:HH:mm:ss}",
                                   transient: true, quota: true);
         }
     }
 
-    public static void Success(string service)
+    /// <summary>Aanvraag gelukt: de pauze opheffen, tenzij er sinds haar vertrek (kaartje uit <see cref="Enter"/>) een quotumfout kwam.</summary>
+    public static void Success(string service, long ticket)
     {
         lock (L)
-            if (S.Remove(service)) Log.Write($"{service}: aanvragen lukken weer, pauze opgeheven");
+            if (ticket == Epoch.GetValueOrDefault(service) && S.Remove(service)) Log.Write($"{service}: aanvragen lukken weer, pauze opgeheven");
     }
 
     /// <param name="retryAfter">wachttijd die de dienst zelf opgaf, of null</param>
@@ -123,6 +131,7 @@ public static class Breaker
             var wait = TimeSpan.FromTicks(Math.Min(MaxDelay.Ticks, BaseDelay.Ticks * (1L << Math.Min(fails - 1, 10))));
             if (retryAfter is { } ra && ra > wait) wait = ra > MaxDelay ? MaxDelay : ra;
             S[service] = new State(DateTime.Now + wait, fails, false);
+            Epoch[service] = Epoch.GetValueOrDefault(service) + 1;
             Log.Write($"{service}: tegoed of quotum op - pauze van {wait.TotalSeconds:0} s voor alle aanvragen");
         }
     }
@@ -142,7 +151,11 @@ public static class Breaker
     /// <summary>Alleen voor tests.</summary>
     public static void Reset()
     {
-        lock (L) S.Clear();
+        lock (L)
+        {
+            S.Clear();
+            Epoch.Clear();
+        }
     }
 }
 
@@ -184,7 +197,7 @@ public static class Gemini
                                               int timeoutSec = 240, int maxTokens = 8192, int attempts = 4,
                                               CancellationToken ct = default, bool json = false, string? fake = null)
     {
-        Breaker.Enter(Service);
+        var ticket = Breaker.Enter(Service);
         if (Fake)
         {
             Interlocked.Increment(ref Requests);
@@ -196,7 +209,7 @@ public static class Gemini
                 throw new AiException("HTTP 402 RESOURCE_EXHAUSTED: (testmodus) prepayment credits are depleted", true, quota: true);
             }
             if (FakeBadKey) throw new AiException("HTTP 400: API key not valid (testmodus)", setup: true);
-            Breaker.Success(Service);
+            Breaker.Success(Service, ticket);
             if (FakeResponse?.Invoke(model, parts) is { } r) return Finish(model, r.Text, r.Finish);
             if (fake != null) return (fake, "STOP");
             return (parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
@@ -256,7 +269,7 @@ public static class Gemini
                                 (txt.Contains("API_KEY_INVALID") || txt.Contains("API key not valid", StringComparison.OrdinalIgnoreCase));
                     throw new AiException(last, transient, setup);
                 }
-                Breaker.Success(Service);
+                Breaker.Success(Service, ticket);
                 var data = JsonNode.Parse(txt)!;
                 var cand = data["candidates"]?[0]
                            ?? throw new AiException($"Geen antwoord van {model}: {Trunc(data["promptFeedback"]?.ToJsonString() ?? txt, 300)}");
@@ -264,7 +277,7 @@ public static class Gemini
                 foreach (var p in cand["content"]?["parts"]?.AsArray() ?? new JsonArray())
                     if (p?["thought"]?.GetValue<bool>() != true)
                         sb.Append(p?["text"]?.GetValue<string>() ?? "");
-                return Finish(model, sb.ToString(), cand["finishReason"]?.GetValue<string>() ?? "STOP");
+                return Finish(model, sb.ToString(), cand["finishReason"]?.GetValue<string>() ?? "");   // ontbreekt de reden: niet als volledig beschouwen
             }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
             {
@@ -367,7 +380,7 @@ public static class Claude
             return fake;
         }
         if (Unavailable() is string reason) throw new AiException(reason, setup: true);
-        Breaker.Enter(Service);
+        var ticket = Breaker.Enter(Service);
         var client = new AnthropicClient { ApiKey = Keys.Anthropic!, MaxRetries = 4, Timeout = TimeSpan.FromMinutes(15) };
         var p = new MessageCreateParams
         {
@@ -405,7 +418,7 @@ public static class Claude
         {
             throw new AiException("Claude: netwerkfout of time-out: " + e.Message, true);
         }
-        Breaker.Success(Service);
+        Breaker.Success(Service, ticket);
         // zonder stop_reason is de stream onderbroken: geen volledig antwoord, ook al is er tekst
         if (stop is null) throw new AiException("Claude: het antwoord werd onderbroken (geen bevestiging dat het volledig is).", true);
         if (stop is not null && stop.Contains("refusal", StringComparison.OrdinalIgnoreCase))
@@ -520,7 +533,7 @@ public static class ChatGpt
         }
         var key = Keys.OpenAI ?? (Gemini.Fake ? "test" : null);
         if (key is null) throw new AiException(Unavailable()!, setup: true);
-        Breaker.Enter("ChatGPT");
+        var ticket = Breaker.Enter("ChatGPT");
         var body = new JsonObject
         {
             ["model"] = model,
@@ -607,7 +620,7 @@ public static class ChatGpt
             }
             break;
         }
-        Breaker.Success("ChatGPT");
+        Breaker.Success("ChatGPT", ticket);
         if (error != null) throw new AiException("ChatGPT: " + error);
         // zonder response.completed/incomplete/failed is de stream onderbroken: niet als volledig aanvaarden
         if (status is null) throw new AiException("ChatGPT: het antwoord werd onderbroken (geen bevestiging dat het volledig is).", true);

@@ -352,7 +352,13 @@ public sealed partial class MainWindow
         if (await d.ShowAsync() != ContentDialogResult.Primary) return;
         var nd = RetentionChoices.FirstOrDefault(c => c.Label == box.SelectedItem as string).Days;
         var old = days;
-        Archive.SetRetentionDays(cur, nd);
+        if (!Archive.SetRetentionDays(cur, nd))
+        {
+            // niet bewaard: ook niets verwijderen op basis van een termijn die na herstarten niet meer bestaat
+            await Info("Bewaartermijn niet gewijzigd", "De instelling kon niet bewaard worden" + (Config.LastError is { } why ? $" ({why})" : "") +
+                       ". Er is niets verwijderd.");
+            return;
+        }
         Log.Write($"bewaartermijn {(cur != "" ? "reeks " + cur : "zonder reeks")}: {RetentionLabel(nd)}");
         if (nd == 0)
         {
