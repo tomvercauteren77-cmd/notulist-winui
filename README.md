@@ -48,6 +48,8 @@ aanwezig heft het ook op.
 - **Derde ronde (ChatGPT)**: notities en acties worden bewaard telkens je een vergadering verlaat (niet alleen om de
   ± 2 s); een reeks kiezen die niet bewaard kan worden, zet de lijst terug; een reeks hernoemen terwijl een vergadering
   net haar gegevens bewaart, laat de nieuwe naam staan.
+- **Vierde ronde (ChatGPT)**: ook reeks wisselen en afsluiten bewaren eerst notities en acties (met opnieuw proberen);
+  acties tellen pas als bewaard als dat lukte; een nieuwe reeks die niet als huidige bewaard kan worden, wordt gemeld.
 - **Installatie**: ook als Windows de nieuwe versie weigert te starten, komt de vorige terug; hernoemen probeert enkele
   keren opnieuw (virusscanner).
 

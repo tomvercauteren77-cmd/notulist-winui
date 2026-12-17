@@ -469,7 +469,8 @@ public sealed partial class MainWindow : Window
         {
             if (m.Series != "" && Series.Exists(m.Series) && Series.Current != m.Series)
             {
-                Series.Current = m.Series;
+                // lukt het bewaren niet, dan meldt SaveFailed dat; de lijst toont dan de reeks die echt geldt
+                Series.SetCurrent(m.Series);
                 LoadSeriesList();
                 LoadScoped();
             }
@@ -631,7 +632,7 @@ public sealed partial class MainWindow : Window
         UpdatePrepSummary();
     }
 
-    void SeriesBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    async void SeriesBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || SeriesBox.SelectedItem is not string s) return;
         var name = s == NoSeries ? "" : s;
@@ -659,6 +660,7 @@ public sealed partial class MainWindow : Window
                                              (Series.Current == "" ? "geen reeks." : $"reeks {Series.Current}."));
             return;
         }
+        if (UnsavedWork) await SaveWork();      // notities en acties van de afgewerkte vergadering eerst bewaren
         var fresh = LeaveFinishedMeeting();
         LoadScoped();
         ApplySeriesDocs();
@@ -707,22 +709,7 @@ public sealed partial class MainWindow : Window
         }
         if (note != null) await Info("Audio veiliggesteld", note);
         // notities (anders pas elke ± 2 s bewaard) en gewijzigde acties wegschrijven vóór de vergadering uit beeld gaat
-        while (true)
-        {
-            try
-            {
-                SaveNotes();
-                break;
-            }
-            catch (Exception e)
-            {
-                Log.Write("notities bewaren bij verlaten: " + e.Message);
-                if (!await Ask("Notulist", $"De notities konden niet bewaard worden ({e.Message}).\n\nKopieer ze eventueel eerst; " +
-                                          "zonder bewaren gaan de laatste wijzigingen verloren.", "Opnieuw proberen", "Toch verder"))
-                    break;
-            }
-        }
-        SaveActionsNow();
+        await SaveWork();
         _meeting.Close();
         return true;
     }
@@ -795,7 +782,9 @@ public sealed partial class MainWindow : Window
             await Info("Reeks niet gemaakt", "De reeks kon niet bewaard worden" + (Config.LastError is { } why ? $" ({why})" : "") + ".");
             return;
         }
-        Series.Current = n;
+        if (!Series.SetCurrent(n))
+            await Info("Reeks gemaakt, niet gekozen", $"De reeks {n} is gemaakt, maar kon niet als huidige reeks bewaard worden ({Config.LastError}). " +
+                       "Kies ze later in de lijst.");
         if (_docs.TryGetValue("sjabloon", out var t))
         {
             Series.Set(n, "sjabloon", t.Text);
@@ -1553,6 +1542,8 @@ public sealed partial class MainWindow : Window
 
     void ResetForNewMeeting()
     {
+        // vangnet; wie kan wachten op de gebruiker, roept eerst SaveWork aan (met opnieuw proberen)
+        try { SaveNotes(); } catch (Exception e) { Log.Write("notities bewaren: " + e.Message); }
         SaveActionsNow();
         _player.Stop();
         _meeting?.Close();
@@ -2123,17 +2114,49 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Aanpassingen aan de acties bewaren (in de vergadering; vóór de vergadering blijven ze in het geheugen).</summary>
-    void SaveActionsNow()
+    /// <summary>Gewijzigde acties bewaren. False als dat mislukte: dan blijven ze "gewijzigd" (volgende poging), met de reden.</summary>
+    bool SaveActionsNow() => SaveActionsNow(out _);
+
+    bool SaveActionsNow(out string? error)
     {
-        if (!_actionsDirty || _meeting is null) return;
-        _actionsDirty = false;
+        error = null;
+        if (!_actionsDirty || _meeting is null) return true;
         try
         {
             _meeting.SetActions(_actions);
             _actionsSeen = _meeting.Snapshot().ActionsVersion;
+            _actionsDirty = false;                 // pas na een gelukte bewaring
         }
-        catch (Exception e) { Log.Write("acties bewaren: " + e.Message); }
+        catch (Exception e)
+        {
+            error = e.Message;
+            Log.Write("acties bewaren: " + e.Message);
+            SetStatus("⚠ Acties niet bewaard: " + e.Message);
+        }
         UpdatePrepSummary();
+        return error is null;
+    }
+
+    /// <summary>Staat er nog iets alleen in het venster (notities, gewijzigde acties)?</summary>
+    bool UnsavedWork => _meeting != null && (_actionsDirty || NotesText() != _notesSaved);
+
+    /// <summary>
+    /// Notities en gewijzigde acties wegschrijven voor een vergadering uit beeld gaat (verlaten, reeks wisselen, afsluiten).
+    /// Mislukt het, dan opnieuw proberen of bewust verdergaan (de laatste wijzigingen gaan dan verloren).
+    /// </summary>
+    async Task SaveWork()
+    {
+        while (_meeting != null)
+        {
+            string? error = null;
+            try { SaveNotes(); }
+            catch (Exception e) { error = "notities: " + e.Message; Log.Write("notities bewaren: " + e.Message); }
+            if (!SaveActionsNow(out var ae)) error = (error != null ? error + "; " : "") + "acties: " + ae;
+            if (error is null) return;
+            if (!await Ask("Notulist", $"Niet alles kon bewaard worden ({error}).\n\nKopieer je notities eventueel eerst; " +
+                                      "zonder bewaren gaan de laatste wijzigingen verloren.", "Opnieuw proberen", "Toch verder"))
+                return;
+        }
     }
 
     void AddAction_Click(object sender, RoutedEventArgs e)
@@ -2200,8 +2223,11 @@ public sealed partial class MainWindow : Window
             args.Cancel = true;
             await Info("Audio veiliggesteld", note);
         }
-        SaveNotes();
-        SaveActionsNow();
+        if (UnsavedWork)
+        {
+            args.Cancel = true;                    // wachten op de gebruiker kan alleen met een geannuleerd sluiten
+            await SaveWork();
+        }
         _player.Dispose();
         _help?.Close();
         _timer.Stop();
