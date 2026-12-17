@@ -165,8 +165,12 @@ public static class Archive
     public record Answer(string Text, Dictionary<string, ArchiveMeeting> Labels, int Meetings, string Writer);
 
     /// <summary>Opdracht voor de AI: vraag, regels en per vergadering het verslag (of de samenvatting) en de relevante regels.</summary>
-    public static (string Prompt, Dictionary<string, ArchiveMeeting> Labels) AskPrompt(string question, string? series, int budget)
+    public static (string Prompt, Dictionary<string, ArchiveMeeting> Labels) AskPrompt(string question, string? series, int budget) =>
+        Build(question, series, budget, out _, out _);
+
+    static (string Prompt, Dictionary<string, ArchiveMeeting> Labels) Build(string question, string? series, int budget, out int docs, out int passages)
     {
+        docs = passages = 0;
         var words = Terms(question).Where(t => t.Length >= 3 && !Stop.Contains(t)).ToList();
         var scored = new List<(ArchiveMeeting M, string Doc, string DocName, List<(int Score, string Line)> Lines, int Score)>();
         foreach (var m in Meetings(series))
@@ -221,6 +225,8 @@ public static class Archive
             }
             labels[label] = x.M;
             src.Append(part).Append('\n');
+            if (x.Doc != "") docs++;
+            passages += Math.Min(30, x.Lines.Count);
         }
         var scope = series is null ? "alle vergaderingen" : series == "" ? "de vergaderingen zonder reeks" : $"de vergaderreeks \"{series}\"";
         var prompt = $"""
@@ -244,29 +250,49 @@ public static class Archive
         return (prompt, labels);
     }
 
-    public static async Task<Answer> Ask(string question, string? series, CancellationToken ct = default)
+    /// <summary>Wat er verstuurd zou worden, en naar wie: om eerst aan de gebruiker te tonen (vertrouwelijke vergaderingen).</summary>
+    public record AskPlan(string Question, string Prompt, Dictionary<string, ArchiveMeeting> Labels, string Writer, string WriterLabel,
+                          int Docs, int Passages)
     {
-        var writer = Config.Str("writer");
-        if (Writer.Unavailable(writer) != null) writer = "gemini";
+        public int Chars => Prompt.Length;
+    }
+
+    public static string WriterLabel(string writer) => writer switch
+    {
+        "claude" => $"Claude ({Config.Str("claude_model")})",
+        "openai" => $"ChatGPT ({Config.Str("openai_model")})",
+        _ => $"Gemini ({Config.Str("summary_model")})",
+    };
+
+    /// <summary>
+    /// De vraag voorbereiden voor <paramref name="writer"/> (gemini, claude of openai), zonder iets te versturen. Is die dienst
+    /// niet beschikbaar (geen sleutel), dan een fout: er wordt nooit stilzwijgend naar een andere dienst gestuurd.
+    /// </summary>
+    public static AskPlan Plan(string question, string? series, string writer)
+    {
+        if (writer is not ("claude" or "openai")) writer = "gemini";
+        if (Writer.Unavailable(writer) is string why) throw new AiException(why, setup: true);
         // Gemini kan veel meer tekst tegelijk lezen; Claude en ChatGPT krijgen minder vergaderingen mee
-        var (prompt, labels) = AskPrompt(question, series, writer == "gemini" ? 1_200_000 : 500_000);
-        if (labels.Count == 0) return new Answer("Er zijn nog geen vergaderingen met een transcriptie of verslag" +
-                                                 (series is null ? "." : " in deze reeks."), labels, 0, "");
+        var (prompt, labels) = Build(question, series, writer == "gemini" ? 1_200_000 : 500_000, out var docs, out var passages);
+        return new AskPlan(question, prompt, labels, writer, WriterLabel(writer), docs, passages);
+    }
+
+    /// <summary>Vraag met de gekozen schrijver (zonder bevestiging; de app toont eerst <see cref="Plan"/>).</summary>
+    public static Task<Answer> Ask(string question, string? series, CancellationToken ct = default) =>
+        Ask(Plan(question, series, Config.Str("writer")), ct);
+
+    public static async Task<Answer> Ask(AskPlan plan, CancellationToken ct = default)
+    {
+        var (question, prompt, labels, writer) = (plan.Question, plan.Prompt, plan.Labels, plan.Writer);
+        if (labels.Count == 0) return new Answer("Er zijn nog geen vergaderingen met een transcriptie of verslag in dit bereik.", labels, 0, "");
         var fake = $"(testmodus) Antwoord op: {question.Trim()} [M1]" + (labels.Count > 1 ? " en [M2 00:05]" : "");
-        string text, name;
+        string text, name = plan.WriterLabel;
         if (writer == "claude")
-        {
-            name = $"Claude ({Config.Str("claude_model")})";
             text = await Claude.Write(prompt, ct, effort: "low", maxTokens: 4000, fake: fake);
-        }
         else if (writer == "openai")
-        {
-            name = $"ChatGPT ({Config.Str("openai_model")})";
             text = await ChatGpt.Write(prompt, ct, effort: "low", maxTokens: 4000, fake: fake);
-        }
         else
         {
-            name = $"Gemini ({Config.Str("summary_model")})";
             var (t, finish) = await Gemini.GenerateFull(Config.Str("summary_model"), new JsonArray(Gemini.Text(prompt)), temperature: 0.2,
                                                         thinking: 2048, timeoutSec: 240, maxTokens: 8000, ct: ct, fake: fake);
             text = finish == "MAX_TOKENS" ? t + Claude.Truncated : t;
@@ -348,7 +374,30 @@ public static class Archive
     {
         if (series != "" && Series.Exists(series))
             return Series.Get(series)["audio_dagen"] is JsonValue v && v.TryGetValue<int>(out var d) ? Math.Max(0, d) : 0;
+        // een verwijderde (of onbekende) reeks: nooit de algemene termijn toepassen, de opnames blijven
+        if (series != "") return 0;
         return Math.Max(0, Config.Int("audio_days"));
+    }
+
+    /// <summary>De reeksnaam in info.json van alle vergaderingen van die reeks aanpassen. Geeft het aantal.</summary>
+    public static int RenameSeries(string old, string name)
+    {
+        int n = 0;
+        if (!Directory.Exists(Config.DataDir)) return 0;
+        foreach (var d in Directory.GetDirectories(Config.DataDir))
+        {
+            var p = Path.Combine(d, "info.json");
+            try
+            {
+                if (!File.Exists(p) || JsonNode.Parse(File.ReadAllText(p)) is not JsonObject info || info["reeks"]?.ToString() != old) continue;
+                info["reeks"] = name;
+                Util.WriteAtomic(p, Util.Json(info));
+                n++;
+            }
+            catch (Exception e) { Log.Write($"reeks hernoemen: {Path.GetFileName(d)} niet aangepast: {e.Message}"); }
+        }
+        Log.Write($"reeks \"{old}\" hernoemd naar \"{name}\" in {n} vergadering(en)");
+        return n;
     }
 
     public static void SetRetentionDays(string series, int days)
@@ -387,6 +436,8 @@ public static class Archive
                 var info = JsonNode.Parse(File.ReadAllText(Path.Combine(d, "info.json")));
                 if (info?["status"]?.ToString() == "opname") continue;
                 if (!File.Exists(Path.Combine(d, "transcriptie.md"))) continue;
+                // onvolledige transcriptie (afgekapt, mislukt of alleen live-tekst): de audio is nog nodig om opnieuw te transcriberen
+                if (IsIncomplete(File.ReadAllText(Path.Combine(d, "transcriptie.md")))) continue;
                 if (!File.Exists(Path.Combine(d, "verslag.md")) && !File.Exists(Path.Combine(d, "samenvatting.md"))) continue;
                 var files = AudioFiles(d).ToList();
                 if (files.Count == 0) continue;
@@ -396,6 +447,11 @@ public static class Archive
         }
         return res.OrderBy(x => x.Created).ToList();
     }
+
+    /// <summary>Staat er in de transcriptie dat ze onvolledig is (zie Meeting.FinalTranscript)?</summary>
+    public static bool IsIncomplete(string md) =>
+        md.Contains(Meeting.IncompleteMark) || md.Contains("[ontbreekt:") || md.Contains("*(afgekapt)*") || md.Contains("*(live-tekst)*") ||
+        Regex.IsMatch(md, @"(?m)^>.*live-tekst");
 
     /// <summary>
     /// De audio van <see cref="Expired"/> verwijderen (naar de prullenbak); transcriptie, verslag, notities, acties en de

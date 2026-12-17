@@ -26,6 +26,21 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Nieuw in 2.11.1: tweede technische review
+
+- **Reeks nieuw of verwijderen** bewaart eerst audio die nog niet op schijf staat (zoals bij wisselen); lukt dat niet,
+  dan gebeurt er niets.
+- **Reeks hernoemen** past `reeks` in `info.json` van de eerdere vergaderingen aan; een verwijderde reeks houdt haar
+  opnames (de algemene termijn geldt er niet voor).
+- **Bewaartermijn**: geen audio weg bij een onvolledige transcriptie.
+- **Quotum**: een proefaanvraag die zonder uitsluitsel mislukt (netwerk, annuleren) blokkeert niet langer; na de
+  wachttijd mag er vanzelf een nieuwe.
+- **Volledigheid**: leeg Gemini-antwoord zonder afsluitreden, Claude- of ChatGPT-stream zonder afsluiting, leeg
+  antwoord voor een deel met spraak, afgekapt of onvolledig actie-antwoord: geen van alle telt nog als gelukt.
+- **Archiefvraag**: eerst bevestigen wat er naar welke dienst gaat; geen stille terugval op Gemini.
+- **Installatie**: de vorige versie blijft staan tot de nieuwe goed start (anders wordt ze teruggezet en gestart);
+  Notulist wordt nooit meer geforceerd afgesloten.
+
 ## Nieuw in 2.11: archief, spreektijd en bewaartermijn
 
 - **Archief** (tabblad): zoeken in alle transcripties, verslagen, samenvattingen en notities (lokaal, zonder AI), met een

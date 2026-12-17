@@ -654,6 +654,59 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     big.Close();
     Breaker.Reset();
 
+    // R02: quotum, proefaanvraag mislukt zonder uitsluitsel, dienst weer beschikbaar: vanzelf herstel
+    Breaker.Reset();
+    Breaker.BaseDelay = TimeSpan.FromMilliseconds(300);
+    Breaker.Quota("Proef");
+    bool blocked = false, probe2 = false;
+    await Task.Delay(350);
+    Breaker.Enter("Proef");                                  // proefaanvraag; die mislukt door een netwerkfout (geen Success/Quota)
+    try { Breaker.Enter("Proef"); } catch (AiException) { blocked = true; }
+    await Task.Delay(350);
+    try { Breaker.Enter("Proef"); probe2 = true; } catch (AiException) { }
+    Breaker.Success("Proef");
+    Check(blocked && probe2 && Breaker.PausedUntil("Proef") is null, "R02 Quotum: na een mislukte proefaanvraag volgt vanzelf een nieuwe, daarna herstel");
+    Breaker.Reset();
+
+    // R05: leeg antwoord voor een deel met spraak is geen stilte; leeg zonder afsluitreden is een fout
+    Config.Set("final_group_seconds", 5);
+    var em = Recorded("Leeg deel", 12, 21);
+    await Idle(em);
+    em.Close();
+    foreach (var j in Directory.GetFiles(Path.Combine(em.Dir, "stukken"), "*.json"))
+    {
+        var o = JsonNode.Parse(File.ReadAllText(j))!.AsObject();
+        o["tekst"] = "";
+        File.WriteAllText(j, o.ToJsonString());
+    }
+    var eo = Meeting.Open(em.Dir);
+    Gemini.FakeResponse = (_, parts) => parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData")) ? ("", "STOP") : null;
+    eo.Finalize();
+    await Idle(eo);
+    Gemini.FakeResponse = null;
+    Config.Set("final_group_seconds", Config.Default("final_group_seconds")!);
+    Check(eo.Snapshot().Final.Status == "fout" && !File.Exists(eo.TranscriptPath),
+          "R05 Lege antwoorden voor alle delen met spraak: geen transcriptie die als volledig geldt: " + eo.Snapshot().Final.Error);
+    eo.Close();
+    string? noFinish = null;
+    Gemini.FakeResponse = (_, _) => ("", "");
+    try { await Gemini.Generate("m", new JsonArray(Gemini.Text("x")), attempts: 1); } catch (AiException e) { noFinish = e.Message; }
+    Gemini.FakeResponse = null;
+    Check(noFinish?.Contains("zonder afsluitreden") == true, "R05 Gemini: leeg antwoord zonder afsluitreden is een fout");
+    // R05: afgekapt of onvolledig actie-antwoord laat de lijst staan
+    var ac5 = new Meeting("Acties onvolledig", "An", "", null, false,
+                          carried: [new ActionItem { Wat = "overgenomen actie", Overgenomen = true, Id = "c1" }]);
+    File.WriteAllText(Path.Combine(ac5.Dir, "samenvatting.md"), "# x\n- An doet iets");
+    Gemini.FakeResponse = (_, p) => p.ToJsonString().Contains("actiepunten") ? ("{\"nieuw\": [{\"wat\": \"half\"}]", "MAX_TOKENS") : null;
+    await ac5.ExtractActions();
+    var cut1 = ac5.GetActions().Count == 1 && ac5.Snapshot().Final.Error?.Contains("afgekapt") == true;
+    Gemini.FakeResponse = (_, p) => p.ToJsonString().Contains("actiepunten") ? ("{\"nieuw\": []}", "STOP") : null;
+    await ac5.ExtractActions();
+    Gemini.FakeResponse = null;
+    Check(cut1 && ac5.GetActions().Count == 1 && ac5.Snapshot().Final.Error?.Contains("opvolging") == true,
+          "R05 Acties: afgekapt antwoord of ontbrekende opvolging laat de lijst staan");
+    ac5.Close();
+
     // NT07 acties: ongeldige JSON laat de lijst staan; dubbele id's en vreemde items breken niets
     var acm = new Meeting("Actietest", "An", "", null, false);
     var cur = new List<ActionItem> { new() { Wat = "oude actie", Wie = "An" }, new() { Wat = "overgenomen", Overgenomen = true, Id = "a1" } };
@@ -759,6 +812,37 @@ Console.WriteLine("\n5i. Archief");
           "Zonder audio: niet opnieuw transcriberen, markering blijft, zoeken met tijd werkt nog");
     Check(File.Exists(Path.Combine(b.Dir, "opname.wav")) && Archive.DeleteExpired(now.AddDays(8)).Meetings == 0, "Bewaartermijn: niets dubbel, andere vergaderingen onaangeroerd");
     ao.Close();
+    // R03: bewaartermijn verstreken, maar de transcriptie is onvolledig: de audio blijft
+    var inc = Make("Onvolledig", "ArchiefTest", ta.Replace("**[03:00]**", "**[03:00]**  *(afgekapt)*"), "# Verslag\n\n- x\n", 180);
+    Check(!Archive.Expired(now.AddDays(8)).Any(x => x.Dir == inc.Dir) && Archive.IsIncomplete(File.ReadAllText(inc.TranscriptPath))
+          && Archive.DeleteExpired(now.AddDays(8)).Meetings == 0 && File.Exists(Path.Combine(inc.Dir, "opname.wav")),
+          "R03 Bewaartermijn: audio van een onvolledige transcriptie blijft");
+    // R04: reeks hernoemen past de vergaderingen aan; een verwijderde reeks valt niet terug op de algemene termijn
+    var keep = Make("Behouden", "ArchiefTest", ta, "# Verslag\n\n- y\n", 180);
+    Series.Rename("ArchiefTest", "ArchiefNieuw");
+    Check(Archive.Read(a.Dir)?.Series == "ArchiefNieuw" && Archive.Read(keep.Dir)?.Series == "ArchiefNieuw" && Archive.Read(b.Dir)?.Series == ""
+          && Archive.RetentionDays("ArchiefNieuw") == 7 && Archive.Search("kerstmarkt budget", "ArchiefNieuw").Count > 0
+          && Archive.Search("kerstmarkt budget", "ArchiefTest").Count == 0, "R04 Reeks hernoemen: vergaderingen, archief en bewaartermijn volgen");
+    Series.Set("ArchiefNieuw", "audio_dagen", JsonValue.Create(0));
+    Series.Delete("ArchiefNieuw");
+    Config.Set("audio_days", 1);
+    var exp = Archive.Expired(now.AddDays(8));
+    Check(Archive.RetentionDays("ArchiefNieuw") == 0 && !exp.Any(x => x.Dir == keep.Dir) && exp.Any(x => x.Dir == b.Dir),
+          "R04 Verwijderde reeks: haar opnames blijven, ook met een kortere algemene termijn");
+    Config.Set("audio_days", 0);
+    Series.Create("ArchiefTest", "");
+    // R07: gekozen schrijver niet beschikbaar: geen stille omschakeling naar een andere dienst
+    var oldKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+    Environment.SetEnvironmentVariable("OPENAI_API_KEY", null);
+    Config.Set("writer", "openai");
+    int before7 = Gemini.Requests;
+    string? e7 = null;
+    try { await Archive.Ask("Wat besloten we over het budget van de kerstmarkt?", null); } catch (AiException e) { e7 = e.Message; }
+    var plan = Archive.Plan("budget kerstmarkt", null, "gemini");
+    Check(e7 != null && Gemini.Requests == before7 && plan.Writer == "gemini" && plan.Labels.Count >= 2 && plan.Docs >= 2 && plan.Passages >= 1
+          && plan.Chars == plan.Prompt.Length, $"R07 Archiefvraag: niet beschikbaar = fout, niets verstuurd ({e7}); plan toont {plan.Labels.Count} vergaderingen, {plan.Docs} verslagen, {plan.Passages} passages");
+    Environment.SetEnvironmentVariable("OPENAI_API_KEY", oldKey);
+    Config.Set("writer", "gemini");
     Series.Delete("ArchiefTest");
 }
 
@@ -804,6 +888,39 @@ var body = JsonNode.Parse(seenBody ?? "{}")!;
 Check(seenPath == "/v1/messages" && seenBeta == "server-side-fallback-2026-07-01" && body["model"]?.ToString() == "claude-opus-5-5"
       && body["fallbacks"]?.ToString() == "default" && body["output_config"]?["effort"]?.ToString() == "high"
       && body["stream"]?.GetValue<bool>() == true && body["max_tokens"]?.GetValue<int>() == 64000, "Claude: aanvraag heeft de juiste vorm");
+
+// R05: onderbroken stream (geen stop_reason, geen response.completed) is geen volledig antwoord
+{
+    var cport = 19500 + Random.Shared.Next(400);
+    var cl = new HttpListener();
+    cl.Prefixes.Add($"http://127.0.0.1:{cport}/");
+    cl.Start();
+    _ = Task.Run(async () =>
+    {
+        while (cl.IsListening)
+        {
+            HttpListenerContext c;
+            try { c = await cl.GetContextAsync(); } catch { break; }
+            await new StreamReader(c.Request.InputStream).ReadToEndAsync();
+            c.Response.ContentType = "text/event-stream";
+            var sse = string.Join("\n", [
+                "event: message_start", """data: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}}""", "",
+                "event: content_block_start", """data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}""", "",
+                "event: content_block_delta", """data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Half verslag"}}""", "", ""]);
+            await c.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(sse));
+            c.Response.Close();
+        }
+    });
+    var oldUrl = Environment.GetEnvironmentVariable("ANTHROPIC_BASE_URL");
+    Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", $"http://127.0.0.1:{cport}");
+    string? cutErr = null;
+    try { await Claude.Write("x"); } catch (AiException e) { cutErr = e.Message; }
+    catch (Exception e) { cutErr = "ander: " + e.Message; }
+    Check(cutErr?.Contains("onderbroken") == true, "R05 Claude: onderbroken stream niet als volledig aanvaard: " + cutErr);
+    Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", oldUrl);
+    cl.Stop();
+    Breaker.Reset();
+}
 
 // 9. Instellingen: taal en API-sleutels
 Console.WriteLine("\n9. Instellingen: taal en sleutels");
@@ -911,6 +1028,12 @@ Console.WriteLine("\n10b. ChatGPT");
                 c.Response.StatusCode = 429;
                 sse = """{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}""";
             }
+            else if (mode == "cut")
+            {
+                c.Response.ContentType = "text/event-stream";
+                sse = string.Join("\n", [
+                    """data: {"type":"response.output_text.delta","delta":"Half verslag"}""", "", ""]);
+            }
             else if (mode == "refusal")
             {
                 c.Response.ContentType = "text/event-stream";
@@ -965,6 +1088,10 @@ Console.WriteLine("\n10b. ChatGPT");
     string? rerr = null;
     try { await ChatGpt.Write("x"); } catch (Exception e) { rerr = e.Message; }
     Check(rerr?.Contains("weigerde") == true, "ChatGPT: weigering gemeld: " + rerr);
+    mode = "cut";
+    string? cerr = null;
+    try { await ChatGpt.Write("x"); } catch (Exception e) { cerr = e.Message; }
+    Check(cerr?.Contains("onderbroken") == true, "R05 ChatGPT: onderbroken stream niet als volledig aanvaard: " + cerr);
     mode = "ok";
     // assistent met alleen een OpenAI-sleutel: valt terug op ChatGPT, ook als er een Claude-model gekozen is
     Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", null);

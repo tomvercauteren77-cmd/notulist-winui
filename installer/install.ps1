@@ -43,7 +43,9 @@ function Ask-Key($var, $what, $url, $extra) {
 
 if ($Uninstall) {
     Write-Step 'Notulist verwijderen'
-    Get-Process Notulist -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" } | Stop-Process -Force
+    while (Get-Process Notulist -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" }) {
+        Read-Host 'Notulist is nog open. Sluit Notulist en druk dan Enter (Ctrl+C breekt af)'
+    }
     if (-not $NoShortcuts) {
         foreach ($d in $shortcutDirs) {
             $l = Join-Path $d 'Notulist.lnk'
@@ -88,10 +90,9 @@ if ($WaitPid) {
         Start-Sleep 1
     }
 }
-$running = Get-Process Notulist -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" }
-if ($running) {
-    Read-Host 'Notulist is nog open. Sluit het venster en druk dan Enter'
-    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+# nooit geforceerd afsluiten: lopend werk (een opname, audio die nog niet op schijf staat) zou verloren gaan
+while (Get-Process Notulist -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$InstallDir*" }) {
+    Read-Host 'Notulist is nog open. Rond je werk af, sluit Notulist en druk dan Enter (Ctrl+C breekt de installatie af)'
     Start-Sleep 1
 }
 # Eerst volledig naast de oude versie kopiëren en nakijken; pas dan wisselen. Mislukt er iets, dan blijft (of komt)
@@ -120,7 +121,7 @@ catch {
     if (Test-Path $old) { Rename-Item $old (Split-Path -Leaf $InstallDir) }
     throw "Vervangen mislukt ($_); de vorige versie is teruggezet."
 }
-if (Test-Path $old) { Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue }
+# De vorige versie blijft als ".vorige" staan tot de nieuwe goed opgestart is (Notulist ruimt ze dan zelf op).
 Write-Host ("{0} bestanden" -f (Get-ChildItem $InstallDir -Recurse -File).Count)
 
 # 2. Snelkoppelingen
@@ -148,8 +149,18 @@ if (-not $NoKey) {
 
 if ($Start) {
     Write-Host "`nKlaar! Notulist $ver start opnieuw." -ForegroundColor Green
-    Start-Process (Join-Path $InstallDir 'Notulist.exe') -WorkingDirectory $InstallDir
-    Start-Sleep 2
+    $np = Start-Process (Join-Path $InstallDir 'Notulist.exe') -WorkingDirectory $InstallDir -PassThru
+    # start de nieuwe versie niet (ze sluit binnen 10 s af), dan de vorige terugzetten en die starten
+    if ($np.WaitForExit(10000) -and (Test-Path $old)) {
+        Write-Host "De nieuwe versie start niet (code $($np.ExitCode)); de vorige versie wordt teruggezet." -ForegroundColor Yellow
+        $bad = "$InstallDir.mislukt"
+        if (Test-Path $bad) { Remove-Item -Recurse -Force $bad }
+        Rename-Item $InstallDir (Split-Path -Leaf $bad)
+        Rename-Item $old (Split-Path -Leaf $InstallDir)
+        Start-Process (Join-Path $InstallDir 'Notulist.exe') -WorkingDirectory $InstallDir
+        Read-Host 'De update is niet gelukt; je werkt verder met de vorige versie. Druk Enter om te sluiten'
+        exit 1
+    }
 } else {
     Write-Host "`nKlaar! Start Notulist via de snelkoppeling op het bureaublad of in het Startmenu." -ForegroundColor Green
 }

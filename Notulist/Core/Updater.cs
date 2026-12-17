@@ -131,6 +131,26 @@ public static class Updater
         return script;
     }
 
+    /// <summary>
+    /// Na een geslaagde start: de vorige versie die install.ps1 als terugvaloptie liet staan (".vorige"), en een
+    /// mislukte nieuwe versie (".mislukt"), opruimen.
+    /// </summary>
+    public static void CleanupPrevious()
+    {
+        if (!CanUpdate) return;
+        foreach (var suffix in new[] { ".vorige", ".mislukt", ".nieuw" })
+        {
+            var d = InstallDir.TrimEnd('\\', '/') + suffix;
+            if (!Directory.Exists(d)) continue;
+            try
+            {
+                Directory.Delete(d, true);
+                Log.Write($"update: {Path.GetFileName(d)} opgeruimd");
+            }
+            catch (Exception e) { Log.Write($"update: {Path.GetFileName(d)} niet opgeruimd: {e.Message}"); }
+        }
+    }
+
     /// <summary>install.ps1 van de nieuwe versie starten; dat wacht tot dit proces gesloten is en start Notulist opnieuw.</summary>
     public static void StartInstall(string script)
     {

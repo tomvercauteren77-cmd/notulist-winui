@@ -125,8 +125,10 @@ public static class Actions
         var fake = "{\"nieuw\": [{\"soort\": \"actie\", \"wat\": \"(testmodus) offerte maken\", \"wie\": \"An\", \"tegen\": \"volgende week\"}, " +
                    "{\"soort\": \"beslissing\", \"wat\": \"(testmodus) budget goedgekeurd\"}], \"opvolging\": [" +
                    string.Join(",", carried.Take(1).Select(c => $"{{\"id\": \"{c.Id}\", \"status\": \"afgerond\", \"opmerking\": \"(testmodus) gedaan\"}}")) + "]}";
-        var outp = await Gemini.Generate(Config.Str("live_model"), new JsonArray(Gemini.Text(prompt.ToString())),
-                                         thinking: 1024, timeoutSec: 120, maxTokens: 8192, json: true, fake: fake);
+        var (outp, finish) = await Gemini.GenerateFull(Config.Str("live_model"), new JsonArray(Gemini.Text(prompt.ToString())),
+                                                       thinking: 1024, timeoutSec: 120, maxTokens: 8192, json: true, fake: fake);
+        // afgekapte JSON kan geldig lijken (bv. een korte lijst "nieuw") en zou dan acties laten verdwijnen
+        if (finish == "MAX_TOKENS") throw new AiException("Acties: het antwoord is afgekapt (maximale lengte).");
         return Merge(m, current, outp);
     }
 
@@ -138,10 +140,11 @@ public static class Actions
         JsonNode? d;
         try { d = mt.Success ? JsonNode.Parse(mt.Value) : null; }
         catch (Exception e) { throw new AiException("Acties: het antwoord is geen geldige JSON (" + e.Message + ")."); }
-        if (d is not JsonObject o || o["nieuw"] is not JsonArray && o["opvolging"] is not JsonArray)
+        // "nieuw" moet er altijd zijn; "opvolging" zodra er overgenomen acties zijn (anders verdwijnt hun stand)
+        if (d is not JsonObject o || o["nieuw"] is not JsonArray)
             throw new AiException("Acties: het antwoord bevat geen lijst met acties.");
-        if (o["nieuw"] is not (null or JsonArray) || o["opvolging"] is not (null or JsonArray))
-            throw new AiException("Acties: het antwoord heeft een onverwachte vorm.");
+        if (o["opvolging"] is not (null or JsonArray) || o["opvolging"] is null && current.Any(x => x.Overgenomen))
+            throw new AiException("Acties: het antwoord is onvolledig (de opvolging van de openstaande acties ontbreekt).");
         var result = new List<ActionItem>();
         // dubbele id's in de opvolging: de eerste telt
         var updates = (d["opvolging"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()

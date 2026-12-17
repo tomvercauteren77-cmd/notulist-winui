@@ -95,9 +95,11 @@ public static class Breaker
         {
             if (!S.TryGetValue(service, out var s)) return;
             var now = DateTime.Now;
-            if (now >= s.Until && !s.Probing)
+            // Eén verkenner tegelijk; de rest wacht. Zijn "Until" is een termijn: mislukt hij zonder uitsluitsel (netwerkfout,
+            // geannuleerd, vergadering gesloten), dan mag na die termijn vanzelf een nieuwe proef, zodat niets blijft hangen.
+            if (now >= s.Until)
             {
-                S[service] = s with { Probing = true, Until = now + BaseDelay };    // één verkenner; de rest wacht op hem
+                S[service] = s with { Probing = true, Until = now + BaseDelay };
                 Log.Write($"{service}: pauze voorbij, één proefaanvraag");
                 return;
             }
@@ -283,6 +285,9 @@ public static class Gemini
     static (string Text, string Finish) Finish(string model, string text, string finish)
     {
         text = text.Trim();
+        // leeg zonder afsluitreden: geen bewijs van stilte, maar een onvolledig antwoord
+        if (text == "" && finish is "" or "FINISH_REASON_UNSPECIFIED")
+            throw new AiException($"{model} gaf een leeg antwoord zonder afsluitreden", true);
         if (finish == "MAX_TOKENS")
         {
             Log.Write($"{model}: antwoord afgekapt (MAX_TOKENS), herhalingen verwijderd");
@@ -401,6 +406,8 @@ public static class Claude
             throw new AiException("Claude: netwerkfout of time-out: " + e.Message, true);
         }
         Breaker.Success(Service);
+        // zonder stop_reason is de stream onderbroken: geen volledig antwoord, ook al is er tekst
+        if (stop is null) throw new AiException("Claude: het antwoord werd onderbroken (geen bevestiging dat het volledig is).", true);
         if (stop is not null && stop.Contains("refusal", StringComparison.OrdinalIgnoreCase))
             throw new AiException("Claude weigerde dit document te schrijven.");
         Log.Write($"{model}: {inTok} tokens in, {outTok} uit");
@@ -602,6 +609,8 @@ public static class ChatGpt
         }
         Breaker.Success("ChatGPT");
         if (error != null) throw new AiException("ChatGPT: " + error);
+        // zonder response.completed/incomplete/failed is de stream onderbroken: niet als volledig aanvaarden
+        if (status is null) throw new AiException("ChatGPT: het antwoord werd onderbroken (geen bevestiging dat het volledig is).", true);
         if (sb.Length == 0 && refusal.Length > 0 || reason == "content_filter")
             throw new AiException("ChatGPT weigerde dit document te schrijven." + (refusal.Length > 0 ? " " + refusal : ""));
         if (status == "failed") throw new AiException("ChatGPT: de aanvraag mislukte.", true);

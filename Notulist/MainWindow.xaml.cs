@@ -181,6 +181,9 @@ public sealed partial class MainWindow : Window
         if (await UpdateCheck()) return;      // update wordt geïnstalleerd: Notulist sluit af
         await StartupCheck();
         await RetentionCleanup();
+        // deze versie start goed: de terugvaloptie mag weg, maar pas na een minuut (install.ps1 kijkt de eerste 10 s na
+        // of de nieuwe versie blijft draaien, en zet anders de vorige terug)
+        _ = Task.Run(async () => { await Task.Delay(TimeSpan.FromMinutes(1)); Updater.CleanupPrevious(); });
     }
 
     // ------------------------------------------------------------------ updates
@@ -692,6 +695,11 @@ public sealed partial class MainWindow : Window
     bool LeaveFinishedMeeting()
     {
         if (_meeting is null) return false;
+        if (!SecureAudio(out _))
+        {
+            SetStatus("⚠ Audio staat nog niet op schijf; de vergadering blijft open tot dat opgelost is");
+            return false;
+        }
         ResetForNewMeeting();
         return true;
     }
@@ -741,6 +749,7 @@ public sealed partial class MainWindow : Window
     async Task NewSeries()
     {
         if (await AskName("Nieuwe vergaderreeks") is not string n) return;
+        if (!await LeaveMeeting()) return;      // audio die nog niet op schijf staat eerst veiligstellen
         LeaveFinishedMeeting();
         Series.Create(n, Series.Current);       // begint met de huidige deelnemers, woordenlijst en keuze
         Series.Current = n;
@@ -760,6 +769,11 @@ public sealed partial class MainWindow : Window
         var cur = Series.Current;
         if (cur == "" || await AskName("Reeks hernoemen", cur) is not string n || n == cur) return;
         Series.Rename(cur, n);
+        if (_meeting is { } om && om.Series == cur)
+        {
+            om.Series = n;                       // anders zet SaveInfo de oude naam terug
+            om.SaveInfo();
+        }
         LoadSeriesList();
         LoadScoped();
         SetStatus($"✓ Reeks hernoemd naar {n}");
@@ -771,6 +785,7 @@ public sealed partial class MainWindow : Window
         if (cur == "" || !await Ask("Reeks verwijderen?", $"De reeks \"{cur}\" verwijderen? Deelnemers, woordenlijst en sjabloon van deze reeks " +
                                     "gaan verloren; de vergaderingen zelf blijven bewaard.", "Verwijderen", "Annuleren"))
             return;
+        if (!await LeaveMeeting()) return;      // audio die nog niet op schijf staat eerst veiligstellen
         LeaveFinishedMeeting();
         Series.Delete(cur);
         LoadSeriesList();

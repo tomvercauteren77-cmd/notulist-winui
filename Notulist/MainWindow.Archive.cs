@@ -162,17 +162,58 @@ public sealed partial class MainWindow
         var q = ArchiveQuery.Text.Trim();
         if (q == "") return;
         Log.Step("archief: vraag");
+        var series = ArchiveSeries;
+        // gekozen schrijver niet beschikbaar: nooit stilzwijgend een andere dienst; de gebruiker kiest zelf
+        var writer = Config.Str("writer") is "claude" or "openai" ? Config.Str("writer") : "gemini";
+        if (Writer.Unavailable(writer) is string why)
+        {
+            if (!await Ask("Andere AI-dienst?", $"{why}\n\nDe vraag met {Archive.WriterLabel("gemini")} stellen? Dan gaan de gegevens " +
+                                               "uit het archief naar Google.", "Met Gemini", "Annuleren"))
+                return;
+            writer = "gemini";
+        }
+        Archive.AskPlan plan;
+        ArchiveBusy.IsActive = true;
+        try { plan = await Task.Run(() => Archive.Plan(q, series, writer)); }
+        catch (Exception ex)
+        {
+            ArchiveBusy.IsActive = false;
+            ArchiveHint.Text = "⚠ " + ex.Message;
+            return;
+        }
+        ArchiveBusy.IsActive = false;
+        // eerst tonen wat er naar wie gaat (vertrouwelijke vergaderingen), tenzij de gebruiker dat niet meer wil zien
+        if (plan.Labels.Count > 0 && !Config.Bool("archive_no_confirm"))
+        {
+            var again = new CheckBox { Content = "Dit niet meer vragen" };
+            var sp = new StackPanel { Spacing = 10, MaxWidth = 480 };
+            sp.Children.Add(new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                Text = $"Naar {plan.WriterLabel} gaan gegevens uit {plan.Labels.Count} vergadering(en) " +
+                       $"({(series is null ? "alle vergaderingen" : series == "" ? "vergaderingen zonder reeks" : "reeks " + series)}):\n\n" +
+                       $"• {plan.Docs} volledige verslag(en) of samenvatting(en)\n" +
+                       $"• {plan.Passages} passage(s) uit de transcripties, alleen waar je vraag aan bod komt\n\n" +
+                       $"Samen ongeveer {plan.Chars / 1000.0:0.#} duizend tekens. Audio wordt niet verstuurd.",
+            });
+            sp.Children.Add(again);
+            var d = new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot, Title = "Vraag versturen?", Content = sp, PrimaryButtonText = "Versturen",
+                CloseButtonText = "Annuleren", DefaultButton = ContentDialogButton.Primary,
+            };
+            if (await d.ShowAsync() != ContentDialogResult.Primary) return;
+            if (again.IsChecked == true) Config.Set("archive_no_confirm", true);
+        }
         _archiveCts?.Cancel();
         var cts = _archiveCts = new CancellationTokenSource();
-        var series = ArchiveSeries;
         ArchiveBusy.IsActive = true;
         ArchiveAskBtn.IsEnabled = false;
-        var writer = Writer.Unavailable(Config.Str("writer")) == null ? Writer.Name : "Gemini";
-        ArchiveHint.Text = $"{writer} leest de verslagen en transcripties…";
+        ArchiveHint.Text = $"{plan.WriterLabel} leest {plan.Labels.Count} vergadering(en)…";
         ArchivePanel.Children.Clear();
         try
         {
-            var a = await Task.Run(() => Archive.Ask(q, series, cts.Token));
+            var a = await Task.Run(() => Archive.Ask(plan, cts.Token));
             if (cts.IsCancellationRequested) return;
             ArchiveHint.Text = a.Meetings == 0 ? "" : $"Antwoord van {a.Writer}, op basis van {a.Meetings} vergadering(en). " +
                                                      "Controleer belangrijke punten in de bron.";

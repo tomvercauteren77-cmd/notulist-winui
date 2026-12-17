@@ -134,7 +134,7 @@ Het tabblad **Archief** doorzoekt alle vergaderingen in je gegevensmap. Kies rec
 - **Zoeken** (of Enter): vindt regels in transcripties, verslagen, samenvattingen en notities waarin al je zoekwoorden staan. Hoofdletters en accenten maken niet uit; zet een exacte zin "tussen aanhalingstekens". Dit gebruikt geen AI en stuurt niets door.
 - Klik een treffer: de vergadering gaat open en de opname speelt vanaf dat moment (▶ met het tijdstip). Een treffer in het verslag opent het verslag.
 - **Vraag stellen** (of Enter na een vraag met een vraagteken): de gekozen schrijver (Gemini, Claude of ChatGPT) beantwoordt je vraag op basis van de verslagen of samenvattingen en de passende regels uit de transcripties, bv. *wat besloten we vorig jaar over het budget?* Onder het antwoord staan de **bronnen**; klik er een om die vergadering (en dat moment) te openen.
-- Een vraag stuurt de verslagen en de gevonden transcriptieregels van de vergaderingen in het bereik naar de schrijver. Controleer belangrijke punten in de bron: ook hier kan de AI zich vergissen.
+- Een vraag stuurt de verslagen en de gevonden transcriptieregels van de vergaderingen in het bereik naar de schrijver. Vooraf zie je naar welke dienst het gaat, hoeveel vergaderingen, hoeveel volledige verslagen en hoeveel passages; pas na **Versturen** gaat er iets weg (met *Dit niet meer vragen* sla je die stap voortaan over). Is de gekozen schrijver niet beschikbaar (geen sleutel), dan vraagt Notulist of het met Gemini mag; er wordt nooit ongevraagd naar een andere dienst gestuurd. Controleer belangrijke punten in de bron: ook hier kan de AI zich vergissen.
 
 ### Spreektijd
 
@@ -145,7 +145,8 @@ In het tabblad **Transcriptie** toont **Spreektijd** hoe lang elke deelnemer aan
 Met **⋯** naast de reeks > **Opnames bewaren** kies je hoelang de audio van afgewerkte vergaderingen blijft: altijd (standaard), 1 week, 1 maand, 3 of 6 maanden of 1 jaar. Zonder reeks geldt de keuze voor alle vergaderingen zonder reeks.
 
 - Daarna gaan opname.wav en de audiostukken bij het opstarten naar de **prullenbak**. Transcriptie, samenvatting, verslag, notities, acties en het zoeken blijven werken; naluisteren en opnieuw transcriberen kan dan niet meer.
-- Alleen vergaderingen met een transcriptie én een verslag of samenvatting komen in aanmerking, nooit de vergadering die open is.
+- Alleen vergaderingen met een **volledige** transcriptie én een verslag of samenvatting komen in aanmerking, nooit de vergadering die open is. Staat er in de transcriptie een **Let op:**-regel, een ontbrekend of afgekapt deel of alleen live-tekst, dan blijft de audio: die is nodig om opnieuw te transcriberen.
+- Een reeks hernoemen past ook de eerdere vergaderingen van die reeks aan (archief en bewaartermijn volgen mee). Van een verwijderde reeks blijven de opnames bewaard; de termijn voor vergaderingen zonder reeks geldt er niet voor.
 - Bij het instellen zie je eerst welke opnames er meteen weg zouden gaan.
 
 ## Instellingen

@@ -56,6 +56,9 @@ public static class Series
         all[name] = s;
         Config.Set("series", all);
         if (Config.Str("series_current") == old) Current = name;
+        // ook de vergaderingen van de reeks: anders vindt het archief ze niet meer onder de nieuwe naam en geldt er
+        // een andere bewaartermijn voor hun opnames
+        Archive.RenameSeries(old, name);
     }
 
     public static void Delete(string name)

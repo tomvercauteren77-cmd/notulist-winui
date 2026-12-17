@@ -726,6 +726,8 @@ public class Meeting
                     var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
                         Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName),
                         thinking: 1024, timeoutSec: 300, maxTokens: 32000), "Transcriptie");
+                    // een leeg antwoord voor een deel met spraak is geen stilte (dan zou Gemini [stilte] schrijven) maar een mislukking
+                    if (t.Trim() == "") throw new AiException("leeg antwoord voor een deel met spraak");
                     txt = Util.ApplyGlossary(Util.CleanTranscript(t, SpeakerNames()), Glossary);
                     if (finish == "MAX_TOKENS") kind = "afgekapt";
                 }
