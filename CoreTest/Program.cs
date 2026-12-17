@@ -879,6 +879,8 @@ Console.WriteLine("\n5i. Archief");
     var crFail = !Series.Create("NieuwMislukt", "") && !Series.Exists("NieuwMislukt") && !Series.Delete("ArchiefTest") && Series.Exists("ArchiefTest");
     Config.SaveFailed -= onFail;
     Check(crFail && reported != null, "Reeks maken of verwijderen: mislukt bewaren = false, gemeld, niets gewijzigd");
+    var curBefore = Series.Current;
+    Check(!Series.SetCurrent("ArchiefTest") && Series.Current == curBefore, "Reeks kiezen: mislukt bewaren = false, huidige reeks ongewijzigd");
     Directory.Delete(cfgTmp);
     Check(Config.Set("audio_days", 0) && Config.LastError is null, "Instellingen: daarna weer bewaard");
     Check(!Series.Set("BestaatNiet", "audio_dagen", JsonValue.Create(7)) && !Series.Exists("BestaatNiet"),
@@ -911,6 +913,20 @@ Console.WriteLine("\n5i. Archief");
     Check(mem.Series == "ArchiefTest3" && Archive.Read(mem.Dir)?.Series == "ArchiefTest3",
           "Reeks hernoemen: een vergadering in het geheugen schrijft de oude naam niet terug");
     Series.Rename("ArchiefTest3", "ArchiefTest");
+    // een SaveInfo die al bezig is tijdens het hernoemen, schrijft de oude naam niet meer na de hernoeming terug
+    var race = new Meeting("Race hernoemen", "An", "", null, false, series: "ArchiefTest");
+    var stopSaving = false;
+    var saver = Task.Run(() => { while (!Volatile.Read(ref stopSaving)) race.SaveInfo(); });
+    await Task.Delay(50);
+    Series.Rename("ArchiefTest", "ArchiefTest4");
+    await Task.Delay(50);
+    Volatile.Write(ref stopSaving, true);
+    await saver;
+    Check(race.Series == "ArchiefTest4" && Archive.Read(race.Dir)?.Series == "ArchiefTest4",
+          "Reeks hernoemen tijdens een lopende SaveInfo: de nieuwe naam blijft staan");
+    Series.Rename("ArchiefTest4", "ArchiefTest");
+    race.Close();
+
     // acties met de schrijver die het verslag schreef, ook als de keuze intussen wijzigde
     Config.Set("writer", "openai");
     int gb = Gemini.Requests;

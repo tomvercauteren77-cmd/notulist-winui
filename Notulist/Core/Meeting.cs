@@ -91,7 +91,9 @@ public class Meeting
     {
         lock (Instances)
             foreach (var w in Instances)
-                if (w.TryGetTarget(out var m) && m.Series == old) m.Series = name;
+                if (w.TryGetTarget(out var m))
+                    lock (m._infoLock)             // wacht op een SaveInfo die al bezig is (die schreef anders na ons de oude naam)
+                        if (m.Series == old) m.Series = name;
     }
 
     Meeting() { Track(this); }
@@ -184,6 +186,14 @@ public class Meeting
 
     // ------------------------------------------------------------------ opslag
     public void SaveInfo()
+    {
+        // samenstellen en schrijven onder één slot: een reeks hernoemen (RenameSeriesInMemory) valt dan ervoor of erna
+        lock (_infoLock) SaveInfoLocked();
+    }
+
+    readonly object _infoLock = new();
+
+    void SaveInfoLocked()
     {
         JsonArray marks, times;
         lock (_lock)
@@ -866,7 +876,7 @@ public class Meeting
         // de schrijver één keer vastleggen: wijzigt de gebruiker de keuze terwijl dit loopt, dan gaan de acties toch naar
         // dezelfde dienst als het verslag
         var writer = Config.Str("writer");
-        var writerLabel = Writer.Label;
+        var writerLabel = Archive.WriterLabel(writer);
         string text;
         if (writer == "claude")
         {

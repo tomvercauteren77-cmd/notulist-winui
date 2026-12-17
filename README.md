@@ -45,6 +45,9 @@ aanwezig heft het ook op.
   aan die nog in het geheugen zijn (bv. een verslag op de achtergrond). Afsluiten stelt audio veilig zoals wisselen
   dat doet. Een andere vergadering openen wijzigt ze pas nadat de huidige veilig verlaten is. `acties.md` atomair.
   Kan een onleesbare `config.json` niet apart gezet worden, dan bewaart Notulist tot een herstart niets.
+- **Derde ronde (ChatGPT)**: notities en acties worden bewaard telkens je een vergadering verlaat (niet alleen om de
+  ± 2 s); een reeks kiezen die niet bewaard kan worden, zet de lijst terug; een reeks hernoemen terwijl een vergadering
+  net haar gegevens bewaart, laat de nieuwe naam staan.
 - **Installatie**: ook als Windows de nieuwe versie weigert te starten, komt de vorige terug; hernoemen probeert enkele
   keren opnieuw (virusscanner).
 

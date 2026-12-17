@@ -648,8 +648,18 @@ public sealed partial class MainWindow : Window
         }
         if (rescued != null) _ = Info("Audio veiliggesteld", rescued);
         // na een afgewerkte vergadering: andere reeks = nieuwe vergadering (de vorige blijft bewaard, zie Vergadering openen)
+        // eerst de keuze bewaren: lukt dat niet, dan blijft alles bij de huidige reeks (anders toont de lijst een andere reeks
+        // dan die een nieuwe vergadering krijgt)
+        if (!Series.SetCurrent(name))
+        {
+            _loading = true;
+            SeriesBox.SelectedItem = Series.Current == "" ? NoSeries : Series.Current;
+            _loading = false;
+            _ = Info("Reeks niet gewijzigd", $"De keuze kon niet bewaard worden ({Config.LastError}). Je blijft in " +
+                                             (Series.Current == "" ? "geen reeks." : $"reeks {Series.Current}."));
+            return;
+        }
         var fresh = LeaveFinishedMeeting();
-        Series.Current = name;
         LoadScoped();
         ApplySeriesDocs();
         var open = _actions.Count(a => a.IsOpen);
@@ -696,6 +706,23 @@ public sealed partial class MainWindow : Window
                 return false;
         }
         if (note != null) await Info("Audio veiliggesteld", note);
+        // notities (anders pas elke ± 2 s bewaard) en gewijzigde acties wegschrijven vóór de vergadering uit beeld gaat
+        while (true)
+        {
+            try
+            {
+                SaveNotes();
+                break;
+            }
+            catch (Exception e)
+            {
+                Log.Write("notities bewaren bij verlaten: " + e.Message);
+                if (!await Ask("Notulist", $"De notities konden niet bewaard worden ({e.Message}).\n\nKopieer ze eventueel eerst; " +
+                                          "zonder bewaren gaan de laatste wijzigingen verloren.", "Opnieuw proberen", "Toch verder"))
+                    break;
+            }
+        }
+        SaveActionsNow();
         _meeting.Close();
         return true;
     }

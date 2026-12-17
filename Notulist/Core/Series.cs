@@ -27,6 +27,9 @@ public static class Series
         set => Config.Set("series_current", value);
     }
 
+    /// <summary>Zoals <see cref="Current"/> zetten, maar met resultaat: false als het niet bewaard kon worden (dan ongewijzigd).</summary>
+    public static bool SetCurrent(string value) => Config.Set("series_current", value);
+
     /// <summary>Instelling van een bestaande reeks. Een onbekende (hernoemde of verwijderde) reeks wordt niet opnieuw aangemaakt.</summary>
     public static bool Set(string name, string key, JsonNode? value)
     {
