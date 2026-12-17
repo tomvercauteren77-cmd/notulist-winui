@@ -1011,7 +1011,9 @@ public sealed partial class MainWindow : Window
 
     void AttendanceChanged()
     {
-        if (_meeting != null && !_meeting.Busy && !_loading) _meeting.SetAttendance(PresentList(), AbsentList());
+        if (_meeting != null && !_meeting.Busy && !_loading)
+            try { _meeting.SetAttendance(PresentList(), AbsentList()); }
+            catch (Exception e) { Log.Write("aanwezigen bewaren: " + e.Message); SetStatus("⚠ Aanwezigen niet bewaard: " + e.Message); }
         RebuildVoiceButtons();
         UpdatePrepSummary();
     }
@@ -1443,11 +1445,13 @@ public sealed partial class MainWindow : Window
         _recorder?.Stop();
         _recorder = null;
         StopSystemAudio();
-        _chunker?.Flush();
+        // een fout hier mag de verwerking niet tegenhouden: Finalize bewaart of meldt audio die nog niet op schijf staat
+        try { _chunker?.Flush(); }
+        catch (Exception ex) { Log.Write("stoppen: laatste audio bewaren: " + ex.Message); }
         _recording = false;
         _stopped = true;
         UpdateButtons();
-        SaveNotes();
+        SaveNotes();                                // gooit niet; een fout staat in de statusbalk
         _meeting!.Finalize(OutputKind);
     }
 
@@ -1543,7 +1547,7 @@ public sealed partial class MainWindow : Window
     void ResetForNewMeeting()
     {
         // vangnet; wie kan wachten op de gebruiker, roept eerst SaveWork aan (met opnieuw proberen)
-        try { SaveNotes(); } catch (Exception e) { Log.Write("notities bewaren: " + e.Message); }
+        SaveNotes();
         SaveActionsNow();
         _player.Stop();
         _meeting?.Close();
@@ -1591,13 +1595,37 @@ public sealed partial class MainWindow : Window
         NotesBox.SelectionStart = pos + ins.Length;
     }
 
-    void SaveNotes()
+    /// <summary>
+    /// Notities bewaren. Gooit nooit (ook niet vanuit de timer of Stoppen): bij een fout false, één melding in de statusbalk
+    /// per nieuwe fout, en de notities blijven "niet bewaard" zodat de volgende poging ze opnieuw probeert.
+    /// </summary>
+    bool SaveNotes() => SaveNotes(out _);
+
+    string? _notesError;
+
+    bool SaveNotes(out string? error)
     {
+        error = null;
         var txt = NotesText();
-        if (_meeting != null && txt != _notesSaved)
+        if (_meeting is null || txt == _notesSaved) return true;
+        try
         {
             _meeting.SetNotes(txt);
             _notesSaved = txt;
+            if (_notesError != null) SetStatus("✓ Notities weer bewaard");
+            _notesError = null;
+            return true;
+        }
+        catch (Exception e)
+        {
+            error = e.Message;
+            if (_notesError != e.Message)
+            {
+                Log.Write("notities bewaren: " + e.Message);
+                SetStatus("⚠ Notities niet bewaard: " + e.Message);
+            }
+            _notesError = e.Message;
+            return false;
         }
     }
 
@@ -1976,7 +2004,12 @@ public sealed partial class MainWindow : Window
                        "De huidige versie blijft bewaard als transcriptie.vorige.md. Daarna kun je het verslag opnieuw maken.",
                        "Opnieuw transcriberen", "Annuleren"))
             return;
-        m.SetAttendance(PresentList(), AbsentList());
+        try { m.SetAttendance(PresentList(), AbsentList()); }
+        catch (Exception ex)
+        {
+            await Info("Niet opnieuw getranscribeerd", "De aanwezigen konden niet bewaard worden (" + ex.Message + "). Er is niets gewijzigd.");
+            return;
+        }
         m.Glossary = NormGlossary();
         _shownDocs.Remove("transcriptie");
         TranscriptView.Blocks.Clear();
@@ -2149,8 +2182,7 @@ public sealed partial class MainWindow : Window
         while (_meeting != null)
         {
             string? error = null;
-            try { SaveNotes(); }
-            catch (Exception e) { error = "notities: " + e.Message; Log.Write("notities bewaren: " + e.Message); }
+            if (!SaveNotes(out var ne)) error = "notities: " + ne;
             if (!SaveActionsNow(out var ae)) error = (error != null ? error + "; " : "") + "acties: " + ae;
             if (error is null) return;
             if (!await Ask("Notulist", $"Niet alles kon bewaard worden ({error}).\n\nKopieer je notities eventueel eerst; " +

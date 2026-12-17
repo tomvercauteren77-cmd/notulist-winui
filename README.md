@@ -50,6 +50,9 @@ aanwezig heft het ook op.
   net haar gegevens bewaart, laat de nieuwe naam staan.
 - **Vierde ronde (ChatGPT)**: ook reeks wisselen en afsluiten bewaren eerst notities en acties (met opnieuw proberen);
   acties tellen pas als bewaard als dat lukte; een nieuwe reeks die niet als huidige bewaard kan worden, wordt gemeld.
+- **Vijfde ronde (ChatGPT)**: notities bewaren gooit nooit meer een fout (ook niet bij Stoppen of het automatisch bewaren
+  om de ± 2 s): één melding in de statusbalk, en na herstel worden ze alsnog bewaard. Een mislukte schrijfbeurt telt
+  niet meer als bewaard (notities, documenten). Aanwezigen bewaren en opnieuw transcriberen melden een fout netjes.
 - **Installatie**: ook als Windows de nieuwe versie weigert te starten, komt de vorige terug; hernoemen probeert enkele
   keren opnieuw (virusscanner).
 

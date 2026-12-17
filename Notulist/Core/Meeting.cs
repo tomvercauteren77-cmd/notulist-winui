@@ -229,8 +229,8 @@ public class Meeting
     {
         if (text != null)
         {
-            Docs[kind] = text;
             Util.WriteAtomic(Path.Combine(Dir, kind + ".md"), text);
+            Docs[kind] = text;
         }
         else Docs.Remove(kind);
         SaveInfo();
@@ -256,8 +256,8 @@ public class Meeting
     public void SetNotes(string text)
     {
         if (text == Notes) return;
-        Notes = text;
         Util.WriteAtomic(Path.Combine(Dir, "notities.md"), text);
+        Notes = text;                    // pas na het schrijven: anders denkt een volgende poging dat er niets meer te doen is
     }
 
     /// <summary>De opname is gestopt: na een herstart niet meer voorstellen om verder te gaan.</summary>
