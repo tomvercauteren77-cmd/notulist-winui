@@ -265,6 +265,7 @@
                     <TextBlock Text="Geschreven door" Margin="0,8,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <RadioButton x:Name="WriterGemini" Content="Gemini" GroupName="writer" Checked="Writer_Checked" />
                     <RadioButton x:Name="WriterClaude" Content="Claude" GroupName="writer" Checked="Writer_Checked" />
+                    <RadioButton x:Name="WriterOpenAI" Content="ChatGPT" GroupName="writer" Checked="Writer_Checked" />
                 </StackPanel>
             </Grid>
         </Expander>

@@ -21,6 +21,8 @@ public static class Config
         ["writer"] = "gemini",
         ["claude_model"] = "claude-opus-5-5",
         ["claude_effort"] = "high",
+        ["openai_model"] = "gpt-6.3-astra",
+        ["openai_effort"] = "high",
         ["final_group_seconds"] = 180,
         ["final_workers"] = 4,
         ["live_workers"] = 2,
@@ -100,6 +102,7 @@ public static class Config
     {
         ["live_model"] = Str("live_model"), ["final_model"] = Str("final_model"),
         ["summary_model"] = Str("summary_model"), ["writer"] = Str("writer"), ["claude_model"] = Str("claude_model"),
+        ["openai_model"] = Str("openai_model"),
     };
 }
 
@@ -116,6 +119,7 @@ public static class Keys
 
     public static string? Gemini => Env("GEMINI_API_KEY");
     public static string? Anthropic => Env("ANTHROPIC_API_KEY");
+    public static string? OpenAI => Env("OPENAI_API_KEY");
 
     /// <summary>
     /// Met een eigen config.json (NOTULIST_CONFIG, tests) blijft een sleutel in dit proces: de echte sleutels van de

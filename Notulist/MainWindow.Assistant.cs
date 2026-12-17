@@ -7,8 +7,8 @@ using Windows.System;
 namespace Notulist;
 
 /// <summary>
-/// AI-assistent (tabblad Assistent, alleen met een Anthropic-sleutel). Actief: telkens als er nieuwe live-tekst is, en
-/// hoogstens om de assistant_interval_seconds, leest Claude de vergadering tot nu toe en doet suggesties over het laatste
+/// AI-assistent (tabblad Assistent, met een Anthropic- of OpenAI-sleutel). Actief: telkens als er nieuwe live-tekst is, en
+/// hoogstens om de assistant_interval_seconds, leest Claude of ChatGPT de vergadering tot nu toe en doet suggesties over het laatste
 /// onderwerp. "Nu vragen" (F9) of een eigen vraag kan altijd.
 /// </summary>
 public sealed partial class MainWindow
@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     string _assistSeen = "";                 // transcriptie bij de laatste automatische vraag
     Meeting? _assistMeeting;                 // de vergadering waarvan de suggesties getoond worden
 
-    /// <summary>Tabblad tonen of verbergen naargelang er een Anthropic-sleutel is.</summary>
+    /// <summary>Tabblad tonen of verbergen naargelang er een Anthropic- of OpenAI-sleutel is.</summary>
     void UpdateAssistAvailability()
     {
         var ok = Assistant.Available;
@@ -37,10 +37,10 @@ public sealed partial class MainWindow
     {
         var every = Math.Max(20, Config.Int("assistant_interval_seconds"));
         AssistHint.Text = _meeting is null
-            ? "Start een vergadering. Daarna leest de assistent (Claude, " + Config.Str("assistant_model") + ") de live-transcriptie mee."
+            ? $"Start een vergadering. Daarna leest de assistent ({Assistant.Vendor}, {Assistant.Model}) de live-transcriptie mee."
             : AssistToggle.IsOn
-                ? $"Actief: bij nieuwe tekst hoogstens om de {every} s een suggestie over het laatste onderwerp. De transcriptie gaat naar Anthropic."
-                : "Zet de assistent aan om automatisch suggesties te krijgen, of klik Nu vragen. De transcriptie gaat dan naar Anthropic.";
+                ? $"Actief: bij nieuwe tekst hoogstens om de {every} s een suggestie over het laatste onderwerp. De transcriptie gaat naar {Assistant.Company}."
+                : $"Zet de assistent aan om automatisch suggesties te krijgen, of klik Nu vragen. De transcriptie gaat dan naar {Assistant.Company}.";
         AssistNowBtn.IsEnabled = _meeting != null && !_assistBusy;
         AssistBusy.IsActive = _assistBusy;
     }

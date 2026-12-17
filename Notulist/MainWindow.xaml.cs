@@ -87,7 +87,7 @@ public sealed partial class MainWindow : Window
         _people = new();
         LoadSeriesList();
         LoadScoped();
-        (Writer.IsClaude ? WriterClaude : WriterGemini).IsChecked = true;
+        (Writer.IsClaude ? WriterClaude : Writer.IsOpenAI ? WriterOpenAI : WriterGemini).IsChecked = true;
         VoicesCheck.IsChecked = Config.Bool("use_voices");
         OwnNameBox.Text = Config.Str("own_name");
         SystemAudioCheck.IsChecked = Config.Bool("system_audio");
@@ -731,7 +731,7 @@ public sealed partial class MainWindow : Window
         if (_docs.ContainsKey("sjabloon")) parts.Add("sjabloon");
         if (_actions.Count(a => a.IsOpen) is int oa and > 0) parts.Add($"{oa} open actie(s)");
         parts.Add("na afloop: " + (OutReport.IsChecked == true ? "verslag" : "samenvatting") +
-                  (WriterClaude.IsChecked == true ? " (Claude)" : " (Gemini)"));
+                  (WriterClaude.IsChecked == true ? " (Claude)" : WriterOpenAI.IsChecked == true ? " (ChatGPT)" : " (Gemini)"));
         PrepSummary.Text = string.Join(", ", parts);
     }
 
@@ -747,14 +747,15 @@ public sealed partial class MainWindow : Window
     async void Writer_Checked(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        var w = WriterClaude.IsChecked == true ? "claude" : "gemini";
-        if (w == "claude" && !Gemini.Fake && Claude.Unavailable() is string reason)
+        var w = WriterClaude.IsChecked == true ? "claude" : WriterOpenAI.IsChecked == true ? "openai" : "gemini";
+        var name = w == "openai" ? "ChatGPT" : "Claude";
+        if (w != "gemini" && !Gemini.Fake && Writer.Unavailable(w) is string reason)
         {
             _loading = true;
             WriterGemini.IsChecked = true;
             _loading = false;
             w = "gemini";
-            await Info("Claude niet beschikbaar", reason + "\n\nGemini blijft de samenvatting en het verslag schrijven.");
+            await Info(name + " niet beschikbaar", reason + "\n\nGemini blijft de samenvatting en het verslag schrijven.");
         }
         Config.Set("writer", w);
         SetStatus($"Samenvatting en verslag worden geschreven door {Writer.Label}");

@@ -1,6 +1,6 @@
 # Keuze van de AI-diensten
 
-*Beslist op 7 december 2026.*
+*Beslist op 7 december 2026; aangepast op 17 december 2026 (ChatGPT als alternatief voor Claude).*
 
 ## Wat Notulist gebruikt
 
@@ -8,10 +8,11 @@
 |---|---|---|
 | Live-tekst tijdens de opname | Google Gemini | `live_model` (gemini-2.5-flash) |
 | Eindtranscriptie met sprekernamen | Google Gemini | `final_model` (gemini-2.5-pro) |
-| Samenvatting of verslag | Gemini of Claude | `writer`, `summary_model`, `claude_model` |
-| Assistent tijdens de vergadering | Claude | `assistant_model` |
+| Samenvatting of verslag | Gemini, Claude of ChatGPT | `writer`, `summary_model`, `claude_model`, `openai_model` |
+| Assistent tijdens de vergadering | Claude of ChatGPT | `assistant_model` |
 
-De **transcriptie gebeurt alleen met Gemini**. Voor het schrijven kun je kiezen tussen Gemini en Claude.
+De **transcriptie gebeurt alleen met Gemini**. Voor het schrijven en de assistent kun je kiezen tussen Gemini, Claude en
+ChatGPT (de assistent: Claude of ChatGPT).
 
 ## Waarom alleen Gemini voor de transcriptie
 
@@ -27,7 +28,16 @@ Gemini doet in **één opdracht** alles wat Notulist van een transcriptie verwac
 Daarmee schrijft het Vlaamse spraak uit, wijst het de sprekers bij naam aan en spelt het de vaktermen juist. Een tweede
 dienst voor dezelfde taak brengt een extra sleutel, een extra factuur en extra code mee, zonder aantoonbare winst.
 
-## Waarom OpenAI (ChatGPT) geen kandidaat is
+## ChatGPT: wel voor het schrijven, niet voor de transcriptie
+
+Op 17 december 2026 is ChatGPT toegevoegd als **alternatief voor Claude**: voor de samenvatting, het verslag en de
+assistent. Wie al een OpenAI-account heeft, hoeft zo geen Anthropic-account aan te maken. Punt 4 hieronder ("geen
+meerwaarde voor het schrijven") geldt daarmee niet meer; de keuze ligt nu bij de gebruiker. Notulist praat met de
+Responses API over HTTP, zonder extra pakket, en vraagt OpenAI het antwoord niet te bewaren (`store: false`).
+
+Voor de **transcriptie** blijft OpenAI geen kandidaat, om de redenen hieronder.
+
+### Waarom OpenAI niet voor de transcriptie
 
 Onderzocht op 7 december 2026, volgens de documentatie van OpenAI (*Speech to text* en de modelpagina's):
 
@@ -43,8 +53,8 @@ Onderzocht op 7 december 2026, volgens de documentatie van OpenAI (*Speech to te
    aangekondigd. Erop bouwen zou over enkele maanden opnieuw werk betekenen.
 3. **Maximaal 4 stemvoorbeelden.** Vergaderingen hebben vaak meer deelnemers; Notulist geeft Gemini er zoveel als er
    zijn. De kanaaltijdlijn van online vergaderingen kan OpenAI evenmin meekrijgen.
-4. **Geen meerwaarde voor het schrijven.** Voor verslag en assistent is Claude er al, naast Gemini. Een GPT-model als
-   derde schrijver voegt weinig toe.
+4. ~~**Geen meerwaarde voor het schrijven.**~~ Herzien op 17 december 2026: ChatGPT is nu een keuze voor verslag en
+   assistent (zie hierboven).
 5. **Extra sleutel en betaalaccount.** Een ChatGPT-abonnement geeft geen toegang tot de API. Je hebt een aparte
    OpenAI-API-sleutel nodig, met een eigen betaalaccount.
 
@@ -61,3 +71,5 @@ voordat er iets in Notulist verandert.
 Bronnen: [Speech to text](https://developers.openai.com/api/docs/guides/speech-to-text),
 [gpt-transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe),
 [gpt-4o-transcribe-diarize](https://developers.openai.com/api/docs/models/gpt-4o-transcribe-diarize).
+Voor het schrijven: [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create/),
+[modellen](https://developers.openai.com/api/docs/models).

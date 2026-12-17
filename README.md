@@ -1,7 +1,7 @@
 # Notulist (WinUI 3)
 
 Windows-app (C#, WinUI 3) die een vergadering opneemt, in een ruimte of online, en er met Google Gemini een
-transcriptie met sprekernamen van maakt, en daarna een samenvatting of verslag (Gemini of Claude) als Word-document.
+transcriptie met sprekernamen van maakt, en daarna een samenvatting of verslag (Gemini, Claude of ChatGPT) als Word-document.
 De gebruikershandleiding staat in `Notulist\Assets\Help.md` (in de app: Help of F1); installatie en API-sleutels in
 `installer\LEESMIJ.txt`. Waarom de transcriptie alleen met Gemini gebeurt en OpenAI (ChatGPT) geen kandidaat is:
 [`docs/keuze-ai.md`](docs/keuze-ai.md).
@@ -25,6 +25,20 @@ Rechtsklik op een naam bij Aanwezigen > **Niet verwacht (niet in het verslag)**.
 in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als dezelfde lijst dient voor verschillende
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
+
+## Nieuw in 2.10: ChatGPT als alternatief voor Claude
+
+- **Schrijver**: naast Gemini en Claude kan ook **ChatGPT** (OpenAI) de samenvatting of het verslag schrijven
+  (`writer` = `openai`, `openai_model` standaard `gpt-6.3-astra`, `openai_effort` standaard `high`).
+- **Assistent**: `assistant_model` mag een Claude- of een ChatGPT-model zijn (bv. `gpt-6.2-sol`); de dienst volgt uit
+  de modelnaam. Met alleen een OpenAI-sleutel gebruikt de assistent vanzelf ChatGPT, met alleen een Anthropic-sleutel
+  vanzelf Claude.
+- **Sleutel**: `OPENAI_API_KEY` (omgevingsvariabele van de gebruiker), in te vullen en te testen bij Instellingen.
+  Een ChatGPT-abonnement dekt API-gebruik niet.
+- **Techniek**: `ChatGpt` in `Core\Ai.cs` gebruikt de Responses API rechtstreeks over HTTP (streaming,
+  `store: false`, geen extra pakket). Tegoed op (429 *quota*) en weigeringen worden herkend zoals bij Gemini en Claude.
+  De controle bij het opstarten kijkt ook na of de gekozen ChatGPT-modellen nog bestaan.
+- De **transcriptie** blijft bij Gemini; zie [docs/keuze-ai.md](docs/keuze-ai.md).
 
 ## Nieuw in 2.6
 
@@ -91,7 +105,7 @@ aanwezig heft het ook op.
 - **2.8.7 Compacte agenda**: de agendapunten zijn even hoog als een regel in *Mijn notities* (de standaard
   minimumhoogte van 40 px per ListView-rij is weg), zodat je meer punten tegelijk ziet.
 - **2.9.0 Controle bij opstart** (`Core/Health.cs`): op de achtergrond kijkt Notulist na of de Gemini-sleutel aanvaard
-  wordt, of de gekozen Gemini- en Claude-modellen nog bestaan (lijst van Google en Anthropic), en doet een echte
+  wordt, of de gekozen Gemini-, Claude- en ChatGPT-modellen nog bestaan (lijst van Google, Anthropic en OpenAI), en doet een echte
   proeftranscriptie van een gesproken zinnetje (`Assets/proefzin.wav`, 7 s) met het live- en het eindmodel. Alles goed:
   een groene statusregel. Een probleem: een melding, met *Standaardmodel gebruiken* als een gekozen model verdwenen is.
   Alles staat in `notulist.log`. Handmatig: `CoreTest --controle <map met Assets>`. In de modellijst is het
@@ -159,7 +173,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Arm64   # ook een 
 Versie: `<Version>` in `Notulist\Notulist.csproj`. Het build-script kopieert `Notulist.pri` en de `.xbf`-bestanden zelf
 naar de publicatie: `dotnet publish` laat die bij een WinUI-app zonder MSIX weg, en dan start het venster niet.
 
-Kerntest zonder venster (testmodus, geen echte AI-aanroepen; ook de Claude-aanvraag tegen een lokale nepserver):
+Kerntest zonder venster (testmodus, geen echte AI-aanroepen; ook de Claude- en ChatGPT-aanvragen tegen een lokale nepserver):
 
 ```powershell
 $env:NOTULIST_FAKE='1'; $env:NOTULIST_CONFIG="$env:TEMP\nt\config.json"; $env:NOTULIST_DATA="$env:TEMP\nt\data"
@@ -173,7 +187,7 @@ dotnet run --project CoreTest -- "$env:TEMP\nt"
 | `Notulist\MainWindow.xaml(.cs)` | het venster: opnameband, voorbereiding (aanwezigen, woordenlijst, documenten, na afloop), agenda, notities, tabbladen Live/Transcriptie/Samenvatting/Verslag |
 | `Notulist\Render.cs` | markdown en live-tekst tonen in een RichTextBlock |
 | `Notulist\Core\Meeting.cs` | één vergadering: live stukken, eindtranscriptie, samenvatting/verslag, map en `info.json` |
-| `Notulist\Core\Ai.cs` | Gemini (REST via HttpClient) en Claude (officiële Anthropic C#-SDK, streaming, `fallbacks: default`) |
+| `Notulist\Core\Ai.cs` | Gemini (REST via HttpClient), Claude (officiële Anthropic C#-SDK, streaming, `fallbacks: default`) en ChatGPT (Responses API via HttpClient, streaming) |
 | `Notulist\Core\Prompts.cs` | opdrachten, deelnemers en agendapunten uit documenten, stemvoorbeelden |
 | `Notulist\Core\DocxIO.cs` | .docx lezen en markdown naar .docx schrijven (zonder extra pakketten) |
 | `Notulist\Audio\WaveIn.cs` | microfoon via winmm (16 kHz mono) en het knippen op stiltes |
@@ -186,7 +200,7 @@ dotnet run --project CoreTest -- "$env:TEMP\nt"
 | `Notulist\Core\Language.cs` | taal van de vergadering en van samenvatting/verslag |
 | `Notulist\MainWindow.Settings.cs` | instellingenvenster |
 | `Notulist\MainWindow.Trace.cs` | spoor van handelingen voor het logboek, melding na een opgevangen fout |
-| `Notulist\Core\Assistant.cs`, `Notulist\MainWindow.Assistant.cs` | AI-assistent tijdens de vergadering (Claude) |
+| `Notulist\Core\Assistant.cs`, `Notulist\MainWindow.Assistant.cs` | AI-assistent tijdens de vergadering (Claude of ChatGPT) |
 
 Pakketten: `Microsoft.WindowsAppSDK.WinUI`, `Microsoft.Windows.SDK.BuildTools`, `Anthropic`, `NAudio.Wasapi`.
 

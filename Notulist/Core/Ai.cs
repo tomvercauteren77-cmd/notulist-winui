@@ -293,9 +293,180 @@ public static class Claude
     };
 }
 
+/// <summary>
+/// ChatGPT (OpenAI, Responses API) als alternatief voor Claude: schrijft de samenvatting of het verslag, of is de
+/// assistent. Rechtstreeks over HTTP met streaming (server-sent events); geen extra bibliotheek nodig.
+/// </summary>
+public static class ChatGpt
+{
+    /// <summary>Basisadres van de API; tests zetten NOTULIST_OPENAI_URL naar een lokale nepserver.</summary>
+    static string Base => Environment.GetEnvironmentVariable("NOTULIST_OPENAI_URL") is { Length: > 0 } u ? u.TrimEnd('/') : "https://api.openai.com/v1";
+
+    /// <summary>Testmodus zonder nepserver: niets versturen.</summary>
+    static bool Fake => Gemini.Fake && Environment.GetEnvironmentVariable("NOTULIST_OPENAI_URL") is not { Length: > 0 };
+
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(15) };
+
+    public static bool IsModel(string model) => model.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase) ||
+                                                 System.Text.RegularExpressions.Regex.IsMatch(model, @"^o\d");
+
+    public static string? Unavailable() =>
+        Keys.OpenAI is null ? "Geen OpenAI API-sleutel (OPENAI_API_KEY). Vul hem in bij Instellingen." : null;
+
+    public static Task<string?> CheckKey(string key) =>
+        KeyCheck.Run(Fake, Base + "/models", r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+
+    /// <summary>Alle modellen die de sleutel mag gebruiken.</summary>
+    public static async Task<HashSet<string>> Models(string key, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, Base + "/models");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(20));
+        HttpResponseMessage resp;
+        try { resp = await Http.SendAsync(req, cts.Token); }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { throw new AiException("ChatGPT: " + e.Message, true); }
+        using (resp)
+        {
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode) throw new AiException("ChatGPT: " + AiException.Describe((int)resp.StatusCode, body), (int)resp.StatusCode >= 500);
+            return (JsonNode.Parse(body)?["data"]?.AsArray() ?? [])
+                .Select(m => m?["id"]?.GetValue<string>()).OfType<string>().ToHashSet();
+        }
+    }
+
+    /// <param name="model">standaard openai_model</param>
+    /// <param name="effort">standaard openai_effort (none, low, medium, high, xhigh, max)</param>
+    /// <param name="onText">krijgt elk stukje tekst zodra het binnenkomt (streaming)</param>
+    /// <param name="fake">antwoord in testmodus</param>
+    public static async Task<string> Write(string prompt, CancellationToken ct = default, string? model = null, string? effort = null,
+                                           int maxTokens = 64000, Action<string>? onText = null, string? fake = null)
+    {
+        model ??= Config.Str("openai_model");
+        if (Fake)
+        {
+            fake ??= "### Kernpunten\n- (testmodus, ChatGPT)";
+            foreach (var part in fake.Split(' '))
+            {
+                await Task.Delay(300 / Math.Max(1, fake.Split(' ').Length) + 5, ct);
+                onText?.Invoke(part + " ");
+            }
+            return fake;
+        }
+        var key = Keys.OpenAI ?? (Gemini.Fake ? "test" : null);
+        if (key is null) throw new AiException(Unavailable()!, setup: true);
+        var body = new JsonObject
+        {
+            ["model"] = model,
+            ["input"] = prompt,
+            ["max_output_tokens"] = maxTokens,
+            ["reasoning"] = new JsonObject { ["effort"] = effort ?? Config.Str("openai_effort") },
+            ["stream"] = true,
+            ["store"] = false,       // OpenAI bewaart het antwoord dan niet voor later gebruik in de API
+        };
+        var sb = new StringBuilder();
+        var refusal = new StringBuilder();
+        string? status = null, reason = null, error = null;
+        long inTok = 0, outTok = 0;
+        for (int attempt = 0; ; attempt++)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, Base + "/responses")
+            {
+                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            HttpResponseMessage resp;
+            try { resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct); }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+            {
+                if (attempt < 3) { await Task.Delay(TimeSpan.FromSeconds(3 * (attempt + 1)), ct); continue; }
+                throw new AiException("ChatGPT: netwerkfout of time-out: " + e.Message, true);
+            }
+            using (resp)
+            {
+                var code = (int)resp.StatusCode;
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var err = await resp.Content.ReadAsStringAsync(ct);
+                    var quota = code == 402 || code == 429 && err.Contains("quota", StringComparison.OrdinalIgnoreCase);
+                    if ((code == 429 && !quota || code >= 500) && attempt < 3)
+                    {
+                        Log.Write($"{model}: HTTP {code} - nieuwe poging");
+                        await Task.Delay(TimeSpan.FromSeconds(5 * (attempt + 1)), ct);
+                        continue;
+                    }
+                    throw new AiException("ChatGPT: " + AiException.Describe(code, err), code == 429 || code >= 500,
+                                          setup: code is 401 or 403, quota: quota);
+                }
+                try
+                {
+                    using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                    using var rd = new StreamReader(stream);
+                    while (await rd.ReadLineAsync(ct) is string line)
+                    {
+                        if (!line.StartsWith("data:")) continue;
+                        var data = line[5..].Trim();
+                        if (data is "" or "[DONE]") continue;
+                        JsonNode? ev;
+                        try { ev = JsonNode.Parse(data); } catch { continue; }
+                        switch (ev?["type"]?.GetValue<string>())
+                        {
+                            case "response.output_text.delta":
+                                var t = ev["delta"]?.GetValue<string>() ?? "";
+                                sb.Append(t);
+                                onText?.Invoke(t);
+                                break;
+                            case "response.refusal.delta":
+                                refusal.Append(ev["delta"]?.GetValue<string>());
+                                break;
+                            case "response.completed" or "response.incomplete" or "response.failed":
+                                var r = ev["response"];
+                                status = r?["status"]?.GetValue<string>();
+                                reason = r?["incomplete_details"]?["reason"]?.GetValue<string>();
+                                inTok = r?["usage"]?["input_tokens"]?.GetValue<long>() ?? 0;
+                                outTok = r?["usage"]?["output_tokens"]?.GetValue<long>() ?? 0;
+                                error ??= r?["error"]?["message"]?.GetValue<string>();
+                                break;
+                            case "error":
+                                error = ev["message"]?.GetValue<string>() ?? ev["error"]?["message"]?.GetValue<string>() ?? data;
+                                break;
+                        }
+                    }
+                }
+                catch (Exception e) when (e is IOException or HttpRequestException)
+                {
+                    throw new AiException("ChatGPT: verbinding verbroken: " + e.Message, true);
+                }
+            }
+            break;
+        }
+        if (error != null) throw new AiException("ChatGPT: " + error);
+        if (sb.Length == 0 && refusal.Length > 0 || reason == "content_filter")
+            throw new AiException("ChatGPT weigerde dit document te schrijven." + (refusal.Length > 0 ? " " + refusal : ""));
+        if (reason == "max_output_tokens") Log.Write($"{model}: antwoord afgekapt (max_output_tokens)");
+        if (status == "failed") throw new AiException("ChatGPT: de aanvraag mislukte.", true);
+        Log.Write($"{model}: {inTok} tokens in, {outTok} uit");
+        return sb.ToString().Trim();
+    }
+}
+
+/// <summary>Wie de samenvatting en het verslag schrijft: gemini, claude of openai (ChatGPT).</summary>
 public static class Writer
 {
     public static bool IsClaude => Config.Str("writer") == "claude";
+    public static bool IsOpenAI => Config.Str("writer") == "openai";
 
-    public static string Label => IsClaude ? $"Claude ({Config.Str("claude_model")})" : $"Gemini ({Config.Str("summary_model")})";
+    public static string Name => IsClaude ? "Claude" : IsOpenAI ? "ChatGPT" : "Gemini";
+
+    public static string Label => IsClaude ? $"Claude ({Config.Str("claude_model")})"
+                                : IsOpenAI ? $"ChatGPT ({Config.Str("openai_model")})"
+                                : $"Gemini ({Config.Str("summary_model")})";
+
+    /// <summary>Waarom deze schrijver niet kan (geen sleutel), of null.</summary>
+    public static string? Unavailable(string writer) => writer switch
+    {
+        "claude" => Claude.Unavailable(),
+        "openai" => ChatGpt.Unavailable(),
+        _ => null,
+    };
 }

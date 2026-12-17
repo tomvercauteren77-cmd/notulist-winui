@@ -6,7 +6,7 @@ namespace Notulist;
 
 /// <summary>
 /// Controle bij het opstarten (op de achtergrond): wordt de Gemini-sleutel aanvaard, bestaan de gekozen modellen nog
-/// bij Google en Anthropic, en lukt een echte proeftranscriptie van een kort gesproken zinnetje (Assets\proefzin.wav)?
+/// bij Google, Anthropic en OpenAI, en lukt een echte proeftranscriptie van een kort gesproken zinnetje (Assets\proefzin.wav)?
 /// Zo blijkt een verdwenen model (bv. een preview dat Google intrekt) meteen, en niet pas na de vergadering.
 /// </summary>
 public static class Health
@@ -28,6 +28,12 @@ public static class Health
     static readonly (string Key, string Label)[] ClaudeRoles =
     [
         ("claude_model", "samenvatting/verslag"),
+        ("assistant_model", "assistent"),
+    ];
+
+    static readonly (string Key, string Label)[] OpenAIRoles =
+    [
+        ("openai_model", "samenvatting/verslag"),
         ("assistant_model", "assistent"),
     ];
 
@@ -195,7 +201,8 @@ public static class Health
             try
             {
                 var cm = await ClaudeModels(ak, ct);
-                var roles = ClaudeRoles.Where(r => r.Key != "claude_model" || Writer.IsClaude).ToArray();
+                var roles = ClaudeRoles.Where(r => r.Key != "claude_model" || Writer.IsClaude)
+                                       .Where(r => r.Key != "assistant_model" || !ChatGpt.IsModel(Config.Str("assistant_model"))).ToArray();
                 var cmiss = Missing(cm, Config.Str, roles, "Claude", "Anthropic");
                 problems.AddRange(cmiss);
                 if (cmiss.Count == 0) passed.Add("Claude");
@@ -205,6 +212,24 @@ public static class Health
             {
                 problems.Add(new("De Anthropic-sleutel wordt geweigerd (" + Short(e.Message) + "). Kijk hem na bij Instellingen."));
             }
+        }
+        // ChatGPT: alleen met een sleutel, en alleen de modellen die echt gebruikt worden
+        if (Keys.OpenAI is string ok)
+        {
+            var roles = OpenAIRoles.Where(r => r.Key == "openai_model" ? Writer.IsOpenAI : ChatGpt.IsModel(Config.Str(r.Key))).ToArray();
+            if (roles.Length > 0)
+                try
+                {
+                    var om = await ChatGpt.Models(ok, ct);
+                    var omiss = Missing(om, Config.Str, roles, "ChatGPT", "OpenAI");
+                    problems.AddRange(omiss);
+                    if (omiss.Count == 0) passed.Add("ChatGPT");
+                }
+                catch (Exception e) when (AiException.IsTransient(e)) { Log.Write("controle: ChatGPT niet bereikbaar: " + e.Message); }
+                catch (Exception e)
+                {
+                    problems.Add(new("De OpenAI-sleutel wordt geweigerd (" + Short(e.Message) + "). Kijk hem na bij Instellingen."));
+                }
         }
         Log.Write("controle bij opstart: " + (problems.Count == 0 ? "in orde" : (problems.Count == 1 ? "1 probleem" : problems.Count + " problemen")) +
                   (passed.Count > 0 ? " - goed: " + string.Join(", ", passed) : ""));

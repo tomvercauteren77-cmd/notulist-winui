@@ -615,6 +615,111 @@ Console.WriteLine("\n10. Assistent");
     Check(!Assistant.Available, "Assistent: niet beschikbaar zonder Anthropic-sleutel");
 }
 
+// 10b. ChatGPT (OpenAI Responses API) als alternatief voor Claude: verslag en assistent (lokale nepserver)
+Console.WriteLine("\n10b. ChatGPT");
+{
+    var ol = new HttpListener();
+    var oport = 20000 + Random.Shared.Next(1000);
+    ol.Prefixes.Add($"http://127.0.0.1:{oport}/");
+    ol.Start();
+    var bodies = new List<string>();
+    string? auth = null, opath = null;
+    var mode = "ok";
+    _ = Task.Run(async () =>
+    {
+        while (ol.IsListening)
+        {
+            HttpListenerContext c;
+            try { c = await ol.GetContextAsync(); } catch { break; }
+            opath = c.Request.Url!.AbsolutePath;
+            auth = c.Request.Headers["Authorization"];
+            var rb = await new StreamReader(c.Request.InputStream).ReadToEndAsync();
+            lock (bodies) bodies.Add(rb);
+            string sse;
+            if (opath == "/v1/models")
+            {
+                c.Response.ContentType = "application/json";
+                sse = """{"object":"list","data":[{"id":"gpt-6.3-astra"},{"id":"gpt-6.2-sol"}]}""";
+            }
+            else if (mode == "quota")
+            {
+                c.Response.StatusCode = 429;
+                sse = """{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}""";
+            }
+            else if (mode == "refusal")
+            {
+                c.Response.ContentType = "text/event-stream";
+                sse = string.Join("\n", [
+                    """data: {"type":"response.refusal.delta","delta":"Daar kan ik niet bij helpen."}""", "",
+                    """data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":3}}}""", "", ""]);
+            }
+            else
+            {
+                c.Response.ContentType = "text/event-stream";
+                sse = string.Join("\n", [
+                    "event: response.created", """data: {"type":"response.created","response":{"id":"r1","status":"in_progress"}}""", "",
+                    "event: response.output_text.delta", """data: {"type":"response.output_text.delta","delta":"### 1. Opening\n"}""", "",
+                    "event: response.output_text.delta", """data: {"type":"response.output_text.delta","delta":"Niet besproken."}""", "",
+                    "event: response.completed", """data: {"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":321,"output_tokens":12}}}""", "", ""]);
+            }
+            var b = Encoding.UTF8.GetBytes(sse);
+            await c.Response.OutputStream.WriteAsync(b);
+            c.Response.Close();
+        }
+    });
+    Environment.SetEnvironmentVariable("NOTULIST_OPENAI_URL", $"http://127.0.0.1:{oport}/v1");
+    Environment.SetEnvironmentVariable("OPENAI_API_KEY", "test-nepsleutel");
+    Check(ChatGpt.IsModel("gpt-6.3-astra") && ChatGpt.IsModel("o5-mini") && !ChatGpt.IsModel("claude-sonnet-5-5"), "ChatGPT: modellen herkennen");
+    Config.Set("writer", "openai");
+    Check(Writer.IsOpenAI && Writer.Name == "ChatGPT" && Writer.Label == "ChatGPT (gpt-6.3-astra)" && Writer.Unavailable("openai") is null,
+          "ChatGPT: gekozen als schrijver: " + Writer.Label);
+    try
+    {
+        var streamed = new StringBuilder();
+        var text = await ChatGpt.Write("Schrijf het verslag.", onText: t => streamed.Append(t));
+        Check(text == "### 1. Opening\nNiet besproken." && streamed.ToString() == text, "ChatGPT: gestreamde tekst samengevoegd");
+    }
+    catch (Exception e) { Check(false, "ChatGPT-aanroep: " + e.Message); }
+    var ob = JsonNode.Parse(bodies.LastOrDefault() ?? "{}")!;
+    Check(opath == "/v1/responses" && auth == "Bearer test-nepsleutel" && ob["model"]?.ToString() == "gpt-6.3-astra"
+          && ob["input"]?.ToString() == "Schrijf het verslag." && ob["reasoning"]?["effort"]?.ToString() == "high"
+          && ob["stream"]?.GetValue<bool>() == true && ob["store"]?.GetValue<bool>() == false && ob["max_output_tokens"]?.GetValue<int>() == 64000,
+          "ChatGPT: aanvraag heeft de juiste vorm: " + bodies.LastOrDefault());
+    Check(await ChatGpt.CheckKey("test-nepsleutel") is null && opath == "/v1/models", "ChatGPT: sleutel testen");
+    var om = await ChatGpt.Models("test-nepsleutel");
+    Check(om.Contains("gpt-6.3-astra") && om.Count == 2, "ChatGPT: lijst van modellen");
+    mode = "quota";
+    string? qerr = null; bool isQuota = false;
+    try { await ChatGpt.Write("x"); } catch (Exception e) { qerr = e.Message; isQuota = AiException.IsQuota(e); }
+    Check(isQuota && qerr!.Contains("quota"), "ChatGPT: tegoed op wordt herkend: " + qerr);
+    mode = "refusal";
+    string? rerr = null;
+    try { await ChatGpt.Write("x"); } catch (Exception e) { rerr = e.Message; }
+    Check(rerr?.Contains("weigerde") == true, "ChatGPT: weigering gemeld: " + rerr);
+    mode = "ok";
+    // assistent met alleen een OpenAI-sleutel: valt terug op ChatGPT, ook als er een Claude-model gekozen is
+    Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", null);
+    Config.Set("assistant_model", "claude-sonnet-5-5");
+    Check(Assistant.Available && Assistant.Model == Assistant.DefaultOpenAI && Assistant.Vendor == "ChatGPT" && Assistant.Company == "OpenAI",
+          "Assistent: alleen OpenAI-sleutel -> " + Assistant.Model);
+    var gm = new Meeting("GPT-assistent", "An", "", new Dictionary<string, string>(), false);
+    var ga = await Assistant.Ask(gm, "[00:00] An: Welkom.", [], "", null, CancellationToken.None);
+    var gb = JsonNode.Parse(bodies.LastOrDefault() ?? "{}")!;
+    Check(ga == "### 1. Opening\nNiet besproken." && gb["model"]?.ToString() == "gpt-6.2-sol" && gb["reasoning"]?["effort"]?.ToString() == "low"
+          && gb["max_output_tokens"]?.GetValue<int>() == 4000, "Assistent via ChatGPT: snel model, laag denkniveau, kort antwoord");
+    Config.Set("assistant_model", "gpt-6.3-astra");
+    Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", "x");
+    Check(Assistant.Model == "gpt-6.3-astra" && Assistant.Vendor == "ChatGPT", "Assistent: gekozen ChatGPT-model blijft");
+    Environment.SetEnvironmentVariable("OPENAI_API_KEY", null);
+    Check(Assistant.Model == Assistant.DefaultClaude, "Assistent: ChatGPT-model zonder OpenAI-sleutel -> Claude");
+    Check(Writer.Unavailable("openai")?.Contains("OPENAI_API_KEY") == true, "ChatGPT: zonder sleutel niet beschikbaar");
+    Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", null);
+    Config.Set("assistant_model", Config.Default("assistant_model")!);
+    Config.Set("writer", "gemini");
+    Environment.SetEnvironmentVariable("NOTULIST_OPENAI_URL", null);
+    ol.Stop();
+}
+
 // --------------------------------------------------------------------------------------------------- 11
 Console.WriteLine("\n11. Audioformaten computergeluid");
 {

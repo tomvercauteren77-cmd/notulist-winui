@@ -16,6 +16,7 @@ public sealed partial class MainWindow
 
     static readonly string[] GeminiModels = ["gemini-3.5-flash", "gemini-2.5-pro", "gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
     static readonly string[] ClaudeModels = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+    static readonly string[] OpenAIModels = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"];
     static readonly (string Code, string Label)[] Efforts =
         [("low", "Laag (snel)"), ("medium", "Middel"), ("high", "Hoog (standaard)"), ("xhigh", "Zeer hoog"), ("max", "Maximaal (traag)")];
 
@@ -54,7 +55,7 @@ public sealed partial class MainWindow
 
         // ---------------------------------------------------------------- API-sleutels
         Section("API-sleutels");
-        Hint("Bewaard als Windows-omgevingsvariabele van deze gebruiker (GEMINI_API_KEY, ANTHROPIC_API_KEY), niet in een bestand. " +
+        Hint("Bewaard als Windows-omgevingsvariabele van deze gebruiker (GEMINI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY), niet in een bestand. " +
              "Een bewaarde sleutel wordt nooit getoond; typ een nieuwe om hem te vervangen." +
              (Keys.ProcessOnly ? " (Testmodus: sleutels blijven alleen in dit proces.)" : ""));
         var pending = new Dictionary<string, string?>();          // naam → nieuwe waarde (null = verwijderen)
@@ -109,7 +110,10 @@ public sealed partial class MainWindow
         Hint("Zet facturering aan op het Google-project: in het gratis abonnement gebruikt Google je audio om zijn producten te verbeteren.");
         KeyRow("Anthropic (Claude, optioneel)", "ANTHROPIC_API_KEY", () => Keys.Anthropic, Claude.CheckKey,
                "https://console.anthropic.com/settings/keys", "Sleutel aanmaken");
-        Hint("Alleen nodig als Claude de samenvatting of het verslag schrijft. Een Claude Pro/Max-abonnement dekt API-gebruik niet.");
+        Hint("Alleen nodig als Claude de samenvatting of het verslag schrijft, of als assistent. Een Claude Pro/Max-abonnement dekt API-gebruik niet.");
+        KeyRow("OpenAI (ChatGPT, optioneel)", "OPENAI_API_KEY", () => Keys.OpenAI, ChatGpt.CheckKey,
+               "https://platform.openai.com/api-keys", "Sleutel aanmaken");
+        Hint("Alleen nodig als ChatGPT de samenvatting of het verslag schrijft, of als assistent. Een ChatGPT Plus/Pro-abonnement dekt API-gebruik niet; de API heeft een eigen betaalaccount.");
 
         // ---------------------------------------------------------------- opname
         Section("Opname");
@@ -145,10 +149,11 @@ public sealed partial class MainWindow
 
         // ---------------------------------------------------------------- AI
         Section("Samenvatting en verslag");
-        var wGemini = new RadioButton { Content = "Gemini", GroupName = "SetWriter", IsChecked = !Writer.IsClaude };
+        var wGemini = new RadioButton { Content = "Gemini", GroupName = "SetWriter", IsChecked = !Writer.IsClaude && !Writer.IsOpenAI };
         var wClaude = new RadioButton { Content = "Claude (Anthropic-sleutel nodig)", GroupName = "SetWriter", IsChecked = Writer.IsClaude };
+        var wOpenAI = new RadioButton { Content = "ChatGPT (OpenAI-sleutel nodig)", GroupName = "SetWriter", IsChecked = Writer.IsOpenAI };
         panel.Children.Add(new TextBlock { Text = "Geschreven door" });
-        panel.Children.Add(Row(wGemini, wClaude));
+        panel.Children.Add(Row(wGemini, wClaude, wOpenAI));
         ComboBox Model(string header, string key, string[] options)
         {
             var c = new ComboBox { Header = header, IsEditable = true, Width = 300, ItemsSource = options.Contains(Config.Str(key)) ? options : options.Prepend(Config.Str(key)).ToArray() };
@@ -159,6 +164,10 @@ public sealed partial class MainWindow
         var effort = new ComboBox { Header = "Claude: hoe grondig nadenken", Width = 200, DisplayMemberPath = "Item2", ItemsSource = Efforts.Select(x => Tuple.Create(x.Code, x.Label)).ToList() };
         effort.SelectedIndex = Math.Max(0, Array.FindIndex(Efforts, x => x.Code == Config.Str("claude_effort")));
         panel.Children.Add(Row(claudeModel, effort));
+        var openaiModel = Model("ChatGPT-model", "openai_model", OpenAIModels);
+        var oEffort = new ComboBox { Header = "ChatGPT: hoe grondig nadenken", Width = 200, DisplayMemberPath = "Item2", ItemsSource = Efforts.Select(x => Tuple.Create(x.Code, x.Label)).ToList() };
+        oEffort.SelectedIndex = Math.Max(0, Array.FindIndex(Efforts, x => x.Code == Config.Str("openai_effort")));
+        panel.Children.Add(Row(openaiModel, oEffort));
         var finalModel = Model("Gemini: eindtranscriptie", "final_model", GeminiModels);
         var summaryModel = Model("Gemini: samenvatting/verslag", "summary_model", GeminiModels);
         panel.Children.Add(Row(finalModel, summaryModel));
@@ -166,9 +175,9 @@ public sealed partial class MainWindow
         panel.Children.Add(liveModel);
         Hint("Een model dat niet in de lijst staat, kun je zelf intypen.");
 
-        Section("Assistent (Claude)");
-        Hint("Tabblad Assistent, alleen met een Anthropic-sleutel: Claude leest de live-transcriptie mee en doet suggesties over het laatste onderwerp.");
-        var assistModel = Model("Model van de assistent", "assistant_model", ClaudeModels);
+        Section("Assistent (Claude of ChatGPT)");
+        Hint("Tabblad Assistent, met een Anthropic- of OpenAI-sleutel: het gekozen model (Claude of ChatGPT) leest de live-transcriptie mee en doet suggesties over het laatste onderwerp.");
+        var assistModel = Model("Model van de assistent", "assistant_model", [.. ClaudeModels, .. OpenAIModels]);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(assistModel, "SetAssistModel");
         var assistEvery = new NumberBox
         {
@@ -219,7 +228,7 @@ public sealed partial class MainWindow
         foreach (var (env, val) in pending)
         {
             Keys.Set(env, val);
-            changed.Add(env.StartsWith("GEMINI") ? "Gemini-sleutel" : "Anthropic-sleutel");
+            changed.Add(env.StartsWith("GEMINI") ? "Gemini-sleutel" : env.StartsWith("OPENAI") ? "OpenAI-sleutel" : "Anthropic-sleutel");
         }
         void SetIf(string key, JsonNode value, string label)
         {
@@ -236,6 +245,8 @@ public sealed partial class MainWindow
         string Text(ComboBox c) => (c.Text is { Length: > 0 } t ? t : c.SelectedItem as string ?? "").Trim();
         if (Text(claudeModel) is { Length: > 0 } cm) SetIf("claude_model", cm, "Claude-model");
         if (effort.SelectedItem is Tuple<string, string> ef) SetIf("claude_effort", ef.Item1, "Claude-denkniveau");
+        if (Text(openaiModel) is { Length: > 0 } om) SetIf("openai_model", om, "ChatGPT-model");
+        if (oEffort.SelectedItem is Tuple<string, string> oe) SetIf("openai_effort", oe.Item1, "ChatGPT-denkniveau");
         if (Text(finalModel) is { Length: > 0 } fm) SetIf("final_model", fm, "model eindtranscriptie");
         if (Text(summaryModel) is { Length: > 0 } sm) SetIf("summary_model", sm, "model samenvatting");
         if (Text(liveModel) is { Length: > 0 } lm) SetIf("live_model", lm, "model live");
@@ -244,8 +255,9 @@ public sealed partial class MainWindow
         if (dirBox.Text.Trim() is { Length: > 0 } dir) SetIf("data_dir", dir, "map");
         if (!double.IsNaN(netWait.Value)) SetIf("network_wait_seconds", (int)Math.Clamp(netWait.Value, 1, 240) * 60, "wachttijd netwerk");
         string? warn = null;
-        var writer = wClaude.IsChecked == true ? "claude" : "gemini";
-        if (writer == "claude" && !Gemini.Fake && Claude.Unavailable() is string reason)
+        var writer = wClaude.IsChecked == true ? "claude" : wOpenAI.IsChecked == true ? "openai" : "gemini";
+        var wname = writer == "openai" ? "ChatGPT" : "Claude";
+        if (writer != "gemini" && !Gemini.Fake && Writer.Unavailable(writer) is string reason)
         {
             writer = "gemini";
             warn = reason + " Gemini blijft schrijven.";
@@ -254,7 +266,7 @@ public sealed partial class MainWindow
 
         ApplySettingsToUi();
         SetStatus(changed.Count == 0 ? "Instellingen: niets gewijzigd" : "✓ Instellingen bewaard: " + string.Join(", ", changed));
-        if (warn != null) await Info("Claude niet beschikbaar", warn);
+        if (warn != null) await Info(wname + " niet beschikbaar", warn);
     }
 
     /// <summary>Gewijzigde instellingen overnemen in het hoofdvenster.</summary>
@@ -271,7 +283,7 @@ public sealed partial class MainWindow
                 OwnNameBox.Visibility = SystemAudioCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
             }
             OwnNameBox.Text = Config.Str("own_name");
-            (Writer.IsClaude ? WriterClaude : WriterGemini).IsChecked = true;
+            (Writer.IsClaude ? WriterClaude : Writer.IsOpenAI ? WriterOpenAI : WriterGemini).IsChecked = true;
         }
         finally { _loading = was; }
         if (!_recording) ApplyMicProfile();

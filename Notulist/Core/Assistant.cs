@@ -8,12 +8,36 @@ namespace Notulist;
 public record Suggestion(DateTime At, double Seconds, string Question, string Text);
 
 /// <summary>
-/// AI-assistent tijdens de vergadering (alleen met een Anthropic-sleutel): Claude leest de live-transcriptie tot nu toe,
+/// AI-assistent tijdens de vergadering (met een Anthropic- of OpenAI-sleutel): Claude of ChatGPT leest de live-transcriptie tot nu toe,
 /// met agenda, notities en eerdere suggesties, en doet suggesties over het laatste gespreksonderwerp.
 /// </summary>
 public static class Assistant
 {
-    public static bool Available => Keys.Anthropic is not null;
+    public static bool Available => Keys.Anthropic is not null || Keys.OpenAI is not null;
+
+    /// <summary>
+    /// Het model dat echt gebruikt wordt: assistant_model, of het standaardmodel van de andere dienst als er voor de
+    /// gekozen dienst geen sleutel is (bv. alleen een OpenAI-sleutel en een Claude-model gekozen).
+    /// </summary>
+    public static string Model
+    {
+        get
+        {
+            var m = Config.Str("assistant_model");
+            bool gpt = ChatGpt.IsModel(m);
+            if (gpt && Keys.OpenAI is null && Keys.Anthropic is not null) return DefaultClaude;
+            if (!gpt && Keys.Anthropic is null && Keys.OpenAI is not null) return DefaultOpenAI;
+            return m;
+        }
+    }
+
+    public const string DefaultClaude = "claude-sonnet-5-5", DefaultOpenAI = "gpt-6.2-sol";
+
+    /// <summary>"Claude" of "ChatGPT", naargelang het model.</summary>
+    public static string Vendor => ChatGpt.IsModel(Model) ? "ChatGPT" : "Claude";
+
+    /// <summary>Waar de transcriptie naartoe gaat.</summary>
+    public static string Company => ChatGpt.IsModel(Model) ? "OpenAI" : "Anthropic";
 
     /// <summary>Zoveel tekens transcriptie gaan mee (het begin valt weg bij een heel lange vergadering).</summary>
     public const int MaxTranscript = 120_000;
@@ -108,10 +132,15 @@ public static class Assistant
 
     public static Task<string> Ask(Meeting m, string transcript, IReadOnlyList<Suggestion> previous, string question,
                                    Action<string>? onText, CancellationToken ct) =>
-        Claude.Write(Prompt(m, transcript, previous, question), ct, Config.Str("assistant_model"), "low", 4000, onText,
+        Write(Prompt(m, transcript, previous, question), ct, onText,
                      fake: question.Trim() != ""
                          ? $"**Onderwerp:** (testmodus)\n- Antwoord op: {question.Trim()}"
-                         : "**Onderwerp:** (testmodus)\n- Suggestie van de assistent (testmodus, Claude)\n- Nog een suggestie");
+                         : "**Onderwerp:** (testmodus)\n- Suggestie van de assistent (testmodus, " + Vendor + ")\n- Nog een suggestie");
+
+    static Task<string> Write(string prompt, CancellationToken ct, Action<string>? onText, string fake) =>
+        ChatGpt.IsModel(Model)
+            ? ChatGpt.Write(prompt, ct, Model, "low", 4000, onText, fake)
+            : Claude.Write(prompt, ct, Model, "low", 4000, onText, fake);
 
     /// <summary>Bewaart elk antwoord in assistent.md in de map van de vergadering.</summary>
     public static void Save(Meeting m, Suggestion s)

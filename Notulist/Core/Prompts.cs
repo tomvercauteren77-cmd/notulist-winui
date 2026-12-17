@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace Notulist;
 
-/// <summary>Opdrachten voor Gemini en Claude.</summary>
+/// <summary>Opdrachten voor Gemini, Claude en ChatGPT.</summary>
 public static class Prompts
 {
     static string Vocab(string participants, string glossary)

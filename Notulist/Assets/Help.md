@@ -62,7 +62,7 @@ Kies je een reeks, dan staan het **verslag van de vorige keer** en de **open act
   - **Agenda**: de agendapunten verschijnen links en het verslag volgt ze.
   - **Vorig verslag**: de deelnemers worden overgenomen; het verslag neemt de stijl over en geeft de opvolging van de actiepunten.
   - **Sjabloon**: een voorbeeld van hoe het verslag eruit moet zien (koppen, vaste onderdelen); bij een reeks wordt het onthouden.
-- **Na afloop**: *Samenvatting* (kernpunten, beslissingen, acties) of *Verslag* (notulen volgens de agenda). **Geschreven door**: Gemini of Claude.
+- **Na afloop**: *Samenvatting* (kernpunten, beslissingen, acties) of *Verslag* (notulen volgens de agenda). **Geschreven door**: Gemini, Claude of ChatGPT.
 
 ## Tijdens de vergadering
 
@@ -73,9 +73,9 @@ Kies je een reeks, dan staan het **verslag van de vorige keer** en de **open act
 
 ### AI-assistent
 
-Het tabblad **Assistent** verschijnt alleen als er een Anthropic-sleutel (Claude) ingesteld is.
+Het tabblad **Assistent** verschijnt alleen als er een Anthropic-sleutel (Claude) of een OpenAI-sleutel (ChatGPT) ingesteld is.
 
-- Zet **Assistent actief** aan. Claude leest dan de live-transcriptie tot nu toe mee, samen met de agenda, je notities en de open acties, en geeft suggesties over het **laatste gespreksonderwerp**: een vraag die nog gesteld moet worden, een vergeten punt of risico, iets wat nog afgesproken moet worden (wie, wat, tegen wanneer), of een tegenspraak met wat eerder gezegd werd.
+- Zet **Assistent actief** aan. Claude of ChatGPT (naargelang het model bij Instellingen) leest dan de live-transcriptie tot nu toe mee, samen met de agenda, je notities en de open acties, en geeft suggesties over het **laatste gespreksonderwerp**: een vraag die nog gesteld moet worden, een vergeten punt of risico, iets wat nog afgesproken moet worden (wie, wat, tegen wanneer), of een tegenspraak met wat eerder gezegd werd.
 - Er komt een nieuwe suggestie zodra er nieuwe tekst is, hoogstens om de 90 seconden (in te stellen). De nieuwste staat bovenaan.
 - **Nu vragen** (of **F9**) vraagt meteen een suggestie. In het tekstvak kun je ook een eigen vraag stellen, bv. *welke vraag moet ik nog stellen?* of *klopt dit bedrag met het vorige verslag?*, en Enter drukken.
 - De suggesties staan ook in `assistent.md` in de map van de vergadering. Ze komen niet in het verslag.
@@ -133,11 +133,11 @@ Klik rechtsboven op het tandwiel of druk **Ctrl+,**. Wijzigingen gelden pas na *
 
 | Onderdeel | Wat je instelt |
 |---|---|
-| API-sleutels | De Gemini-sleutel (nodig voor de transcriptie) en de Anthropic-sleutel (alleen als Claude schrijft). Plak een nieuwe sleutel en klik **Testen** om na te gaan of hij werkt. Een bewaarde sleutel wordt nooit getoond; Notulist bewaart hem als Windows-omgevingsvariabele van jouw gebruiker, niet in een bestand. |
+| API-sleutels | De Gemini-sleutel (nodig voor de transcriptie) de Anthropic-sleutel (alleen voor Claude) en de OpenAI-sleutel (alleen voor ChatGPT). Plak een nieuwe sleutel en klik **Testen** om na te gaan of hij werkt. Een bewaarde sleutel wordt nooit getoond; Notulist bewaart hem als Windows-omgevingsvariabele van jouw gebruiker, niet in een bestand. |
 | Opname | Je voorkeursmicrofoon, of computergeluid standaard mee opgenomen wordt, *Jouw naam*, en na hoeveel seconden stilte Notulist waarschuwt. |
 | Taal | De taal van de vergadering (Nederlands Vlaanderen of Nederland, Engels, Frans, Duits of meertalig) en de taal van de samenvatting, het verslag en de acties. De transcriptie blijft altijd in de gesproken taal. |
-| Samenvatting en verslag | Gemini of Claude als schrijver, het Claude-model en hoe grondig Claude nadenkt, en de Gemini-modellen voor de transcriptie en het verslag. Een nieuwer model kun je zelf intypen. |
-| Assistent (Claude) | Het Claude-model van de assistent (standaard Sonnet, snel) en hoe vaak hij hoogstens een suggestie geeft. |
+| Samenvatting en verslag | Gemini, Claude of ChatGPT als schrijver, het Claude- en ChatGPT-model en hoe grondig ze nadenken, en de Gemini-modellen voor de transcriptie en het verslag. Een nieuwer model kun je zelf intypen. |
+| Assistent | Het model van de assistent: Claude (standaard Sonnet, snel) of ChatGPT (bv. gpt-6.2-sol). Met alleen een OpenAI-sleutel gebruikt de assistent vanzelf ChatGPT en hoe vaak hij hoogstens een suggestie geeft. |
 | Opslag en netwerk | De map voor je vergaderingen en hoe lang de verwerking zonder internet wacht. |
 
 De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzigen; Notulist onthoudt je laatste keuze.
@@ -185,5 +185,6 @@ Liep er iets mis? Notulist probeert verder te werken en meldt "Er liep iets mis"
 
 - De audio gaat naar Google Gemini. Zet facturering aan op je Google-project: in het gratis abonnement gebruikt Google je audio om zijn producten te verbeteren. Ga na of het beleid van je werkgever dit toelaat.
 - Schrijft Claude het verslag, of staat de assistent aan, dan gaat de tekst (geen audio) naar Anthropic, dat API-gegevens niet gebruikt om modellen te trainen.
-- De assistent stuurt bij elke suggestie de hele transcriptie tot dan mee: hoe langer de vergadering en hoe korter het interval, hoe meer hij kost. Volg het verbruik in de Anthropic Console.
+- Schrijft ChatGPT het verslag of is ChatGPT de assistent, dan gaat de tekst (geen audio) naar OpenAI. OpenAI gebruikt API-gegevens niet om modellen te trainen; Notulist vraagt bovendien om het antwoord niet te bewaren (`store: false`).
+- De assistent stuurt bij elke suggestie de hele transcriptie tot dan mee: hoe langer de vergadering en hoe korter het interval, hoe meer hij kost. Volg het verbruik in de Anthropic Console of bij OpenAI (platform.openai.com, Usage).
 - Kosten: ongeveer €0,15 tot €0,50 per uur vergadering.

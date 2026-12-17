@@ -53,7 +53,7 @@ public class Meeting
     /// <summary>"opname" zolang er opgenomen wordt (of na een crash), daarna "gestopt".</summary>
     public string State { get; private set; } = "opname";
 
-    /// <summary>Wachttijd tussen pogingen als Gemini of Claude onbereikbaar is (tests zetten dit korter).</summary>
+    /// <summary>Wachttijd tussen pogingen als Gemini, Claude of ChatGPT onbereikbaar is (tests zetten dit korter).</summary>
     public static TimeSpan NetRetryDelay = TimeSpan.FromSeconds(30);
 
     readonly List<AgendaMark> _marks = new();
@@ -673,6 +673,11 @@ public class Meeting
         {
             Progress("bezig", $"{label} schrijven met Claude…");
             text = await WithNetRetry(() => Claude.Write(prompt), label);
+        }
+        else if (Writer.IsOpenAI)
+        {
+            Progress("bezig", $"{label} schrijven met ChatGPT…");
+            text = await WithNetRetry(() => ChatGpt.Write(prompt), label);
         }
         else
         {
