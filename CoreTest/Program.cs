@@ -235,6 +235,25 @@ foreach (var writer in new[] { "gemini", "claude" })
     m.Close();
 }
 
+// 5a2. Document dat niet bewaard kan worden: de vergadering blijft zoals ze was
+{
+    var m = new Meeting("Documentblokkade", "An", "", new Dictionary<string, string> { ["agenda"] = "1. Oud" }, false);
+    var blok1 = Path.Combine(m.Dir, "agenda.md.tmp");
+    Directory.CreateDirectory(blok1);
+    bool f1 = false;
+    try { m.SetDoc("agenda", "1. Nieuw"); } catch { f1 = true; }
+    Directory.Delete(blok1);
+    var blok2 = Path.Combine(m.Dir, "info.json.tmp");
+    Directory.CreateDirectory(blok2);
+    bool f2 = false, f3 = false;
+    try { m.SetDoc("vorig_verslag", "Aanwezig: An"); } catch { f2 = true; }
+    try { m.SetDoc("agenda", null); } catch { f3 = true; }
+    Directory.Delete(blok2);
+    Check(f1 && f2 && f3 && m.Docs.GetValueOrDefault("agenda") == "1. Oud" && !m.Docs.ContainsKey("vorig_verslag"),
+          "Mislukt document bewaren of wissen laat de vergadering ongewijzigd");
+    m.Close();
+}
+
 // 5b. Bewaking: stil kanaal, dood kanaal
 {
     var w = new SignalWatch(0.004);

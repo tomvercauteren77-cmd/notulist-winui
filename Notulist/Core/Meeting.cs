@@ -225,15 +225,18 @@ public class Meeting
 
     static JsonArray Arr(IEnumerable<string> xs) => new(xs.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray());
 
+    /// <summary>Document bewaren (of wissen bij null). Lukt een stap niet, dan blijft het geheugen zoals het was en gooit het.</summary>
     public void SetDoc(string kind, string? text)
     {
-        if (text != null)
+        var had = Docs.TryGetValue(kind, out var old);
+        if (text != null) Util.WriteAtomic(Path.Combine(Dir, kind + ".md"), text);
+        if (text != null) Docs[kind] = text; else Docs.Remove(kind);
+        try { SaveInfo(); }
+        catch
         {
-            Util.WriteAtomic(Path.Combine(Dir, kind + ".md"), text);
-            Docs[kind] = text;
+            if (had) Docs[kind] = old!; else Docs.Remove(kind);
+            throw;
         }
-        else Docs.Remove(kind);
-        SaveInfo();
     }
 
     public void SetAttendance(IEnumerable<string> present, IEnumerable<string> absent)

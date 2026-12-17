@@ -55,7 +55,10 @@ aanwezig heft het ook op.
   niet meer als bewaard (notities, documenten). Aanwezigen bewaren en opnieuw transcriberen melden een fout netjes.
 - **Zesde ronde (ChatGPT)**: notities die (nog) niet geschreven kunnen worden, komen toch in het verslag of de samenvatting;
   het bestand wordt opnieuw geschreven tot het lukt. Een notitiefout wordt per vergadering opnieuw gemeld. Een document
-  dat niet bij de vergadering bewaard kan worden, geeft een melding in plaats van een algemene fout.
+  dat niet bij de vergadering bewaard kan worden, geeft een melding en er verandert niets.
+- **Zevende ronde (ChatGPT)**: een document (agenda, vorig verslag, sjabloon) toevoegen of wissen bij een open vergadering
+  wordt eerst bewaard; lukt dat niet, dan blijven scherm en vergadering ongewijzigd. Een sjabloon dat niet voor de reeks
+  onthouden kan worden, wordt zo gemeld.
 - **Installatie**: ook als Windows de nieuwe versie weigert te starten, komt de vorige terug; hernoemen probeert enkele
   keren opnieuw (virusscanner).
 

@@ -1052,16 +1052,19 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (text.Trim() == "") await Info("Notulist", "Het document lijkt leeg.");
+        // eerst bij de open vergadering bewaren; lukt dat niet, dan verandert er niets (de UI mag niet doen alsof)
+        if (!await SetMeetingDoc(kind, text)) return;
         _docs[kind] = (Path.GetFileName(path), text);
         DocUi(kind);
-        try { _meeting?.SetDoc(kind, text); }
-        catch (Exception ex) { SetStatus("⚠ Document niet bij de vergadering bewaard: " + ex.Message); }
         if (kind == "sjabloon")
         {
             if (Series.Current is { Length: > 0 } cur)
             {
-                Series.Set(cur, "sjabloon", text);
-                Series.Set(cur, "sjabloon_naam", Path.GetFileName(path));
+                if (!Series.Set(cur, "sjabloon", text) || !Series.Set(cur, "sjabloon_naam", Path.GetFileName(path)))
+                {
+                    SetStatus("⚠ Sjabloon gebruikt voor deze vergadering, maar niet onthouden voor " + cur + ": " + Config.LastError);
+                    return;
+                }
             }
             SetStatus("Sjabloon: het verslag volgt de opbouw en stijl van " + Path.GetFileName(path) +
                       (Series.Current != "" ? $" (onthouden voor {Series.Current})" : ""));
@@ -1094,18 +1097,31 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    void ClearDoc_Click(object sender, RoutedEventArgs e)
+    async void ClearDoc_Click(object sender, RoutedEventArgs e)
     {
         var kind = (string)((Button)sender).Tag;
+        if (!await SetMeetingDoc(kind, null)) return;
         _docs.Remove(kind);
         DocUi(kind);
-        _meeting?.SetDoc(kind, null);
         if (kind == "sjabloon" && Series.Current is { Length: > 0 } cur) Series.Set(cur, "sjabloon", null);
         if (kind == "agenda")
         {
             _agendaItems = new();
             _agendaCurrent = null;
             RenderAgenda();
+        }
+    }
+
+    /// <summary>Document bij de open vergadering bewaren of wissen; bij een fout een melding en false.</summary>
+    async Task<bool> SetMeetingDoc(string kind, string? text)
+    {
+        if (_meeting is null) return true;
+        try { _meeting.SetDoc(kind, text); return true; }
+        catch (Exception ex)
+        {
+            Log.Write($"document {kind} bewaren: " + ex.Message);
+            await Info("Notulist", "Het document kon niet bij deze vergadering bewaard worden; er is niets gewijzigd.\n\n" + ex.Message);
+            return false;
         }
     }
 
