@@ -26,6 +26,19 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## 2.15.1: lange spraak zonder pauze, inlezen
+
+Uit twee extra codereviewrondes (ChatGPT) na 2.15.0:
+
+- **Lange spraak zonder pauze** gold na ongeveer twee minuten als stilte en viel dan weg uit de eindtranscriptie. De
+  ruisvloer stijgt nu alleen nog bij stilte of gelijkmatig geluid (zoals een ventilator). Nagemeten met 3,7 minuten
+  echte spraak, ook sterk gecomprimeerd zoals bij een speakerphone.
+- **Inlezen van een audiobestand**: niet twee keer tegelijk; eerst het bestand lezen, pas dan de huidige vergadering
+  verlaten; een andere vergadering openen tijdens het inlezen annuleert zonder foutmelding; bij een volle schijf wordt
+  ook de laatste audio bewaard.
+- Een nieuw stuk audio telt pas als bewaard als ook zijn gegevens op schijf staan; de lijst met gemaakte documenten is
+  veilig bij gelijktijdig lezen en schrijven.
+
 ## Nieuw in 2.15.0: na een praktijktest
 
 Aanleiding: een praktijktest met een USB-speakerphone, een afgespeeld fragment en een lange stilte aan het eind.
