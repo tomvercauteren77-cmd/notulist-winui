@@ -1639,21 +1639,31 @@ public sealed partial class MainWindow : Window
         foreach (var ext in new[] { ".wav", ".mp3", ".m4a", ".mp4", ".wma", ".flac", ".ogg" }) picker.FileTypeFilter.Add(ext);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
         var f = await picker.PickSingleFileAsync();
-        if (f is null) return;
-        if (!await LeaveMeeting()) return;
-        // eerst het hele bestand lezen: een bestand dat niet te lezen is, laat zo geen lege of halve vergadering achter
+        if (f is null || _importing) return;
+        // eerst het hele bestand lezen, nog vóór de huidige vergadering verlaten wordt: een bestand dat niet te lezen is,
+        // verandert zo niets en laat geen lege of halve vergadering achter
+        _importing = true;
+        var before = _meeting;
         SetStatus("Audiobestand inlezen…");
         var path = f.Path;
         string pcm;
         try { pcm = await Task.Run(() => Util.DecodeAudioFile(path)); }
         catch (Exception ex)
         {
+            _importing = false;
             SetStatus("⚠ Audiobestand niet ingelezen");
             await Info("Notulist", "Kon het bestand niet lezen:\n" + ex.Message);
             return;
         }
         try
         {
+            // intussen iets anders begonnen (andere vergadering geopend, opname gestart): niet zomaar vervangen
+            if (!ReferenceEquals(_meeting, before) || _recording)
+            {
+                SetStatus("Inlezen geannuleerd: er werd intussen iets anders geopend of gestart");
+                return;
+            }
+            if (!await LeaveMeeting()) return;
             _meeting = null;
             NewMeetingObj(TitleBox.Text.Trim() != "" ? TitleBox.Text : Path.GetFileNameWithoutExtension(path));
             _stopped = true;
@@ -1671,7 +1681,12 @@ public sealed partial class MainWindow : Window
                                                                 "(schijf vol of map onbereikbaar). Het inlezen is gestopt.");
                     }
                     // per seconde doorgeven: ook een opname van uren staat nooit helemaal in het geheugen
-                    Util.StreamPcmFile(pcm, b => { ch.Push(b); StopIfUnsaved(); });
+                    Util.StreamPcmFile(pcm, b =>
+                    {
+                        if (m.Closed) throw new InvalidOperationException("De vergadering werd intussen gesloten.");
+                        ch.Push(b);
+                        StopIfUnsaved();
+                    });
                     ch.Flush();
                     StopIfUnsaved();
                 });
@@ -1681,6 +1696,8 @@ public sealed partial class MainWindow : Window
             {
                 // halverwege mislukt (schijf vol): wat er is, blijft bewaard; de vergadering blijft open, zodat audio die nog
                 // in het geheugen staat bij het verlaten veiliggesteld wordt (LeaveMeeting)
+                // wat nog in de chunker zit, wordt een gewoon stuk (op schijf, of in het geheugen tot het veiliggesteld wordt)
+                if (!m.Closed) try { ch.Flush(); } catch (Exception e2) { Log.Write("inlezen: laatste audio bewaren: " + e2.Message); }
                 try { m.MarkStopped(); } catch (Exception e2) { Log.Write("inlezen: status bewaren: " + e2.Message); }
                 Log.Write("inlezen mislukt: " + ex.Message);
                 SetStatus("⚠ Audiobestand maar gedeeltelijk ingelezen");
@@ -1688,8 +1705,14 @@ public sealed partial class MainWindow : Window
                                        "\n\nWat al ingelezen was, blijft bewaard in deze vergadering. Maak ruimte vrij en lees het bestand opnieuw in.");
             }
         }
-        finally { try { File.Delete(pcm); } catch { } }
+        finally
+        {
+            _importing = false;
+            try { File.Delete(pcm); } catch { }
+        }
     }
+
+    bool _importing;     // een audiobestand wordt ingelezen: niet nog eens beginnen
 
     // ------------------------------------------------------------------ na afloop
     void MakeSummary_Click(object sender, RoutedEventArgs e) => MakeDoc("samenvatting");

@@ -260,7 +260,9 @@ public sealed class Chunker
     int _len, _total, _seq, _silentRun, _speech;
     int _run, _voiced;          // opeenvolgende luide frames; frames in reeksen van minstens 3 (0,3 s): echte spraak
     int _short;                 // korte klanken van 0,2 s (een kort "ja"); een klik is 0,1 s
-    double _floor = 0.02;
+    double _floor = 0.01;
+    readonly double[] _lvl = new double[30];   // niveau van de laatste 3 s, om gelijkmatige ruis te herkennen
+    int _lvlN;
 
     public double Level { get; private set; }
 
@@ -309,11 +311,27 @@ public sealed class Chunker
         return t;
     }
 
+    /// <summary>De laatste 3 s zijn gelijkmatig (weinig verschil tussen stil en luid): ruis, geen spraak.</summary>
+    bool SteadyNoise()
+    {
+        if (_lvlN < _lvl.Length) return false;
+        var a = (double[])_lvl.Clone();
+        Array.Sort(a);
+        double p10 = a[3], p90 = a[26];
+        return p90 < p10 * 1.6 + 0.002;
+    }
+
     void OnFrame(byte[] f, char tag)
     {
         _tags.Append(tag);
         var r = Util.Rms(f);
-        _floor = r < _floor ? r : _floor * 1.003 + 1e-6;
+        _lvl[_lvlN++ % _lvl.Length] = r;
+        // ruisvloer: zakt meteen, stijgt alleen bij stilte of gelijkmatig geluid (ventilator, ruis van een speakerphone).
+        // Tijdens spraak (wisselend luid) blijft hij staan; anders zou een lange monoloog zonder pauze na een tijd als
+        // stilte gelden.
+        bool wasSilent = r < Math.Max(MinLevel, _floor * 3);
+        if (r < _floor) _floor = r;
+        else if (wasSilent || SteadyNoise()) _floor = _floor * 1.003 + 1e-6;
         var silent = r < Math.Max(MinLevel, _floor * 3);
         _silentRun = silent ? _silentRun + 1 : 0;
         if (!silent) _speech++;

@@ -51,7 +51,8 @@ public class Meeting
     public string? AudioDeleted { get; private set; }
     public List<string> Absent { get; private set; } = new();
     public string Notes { get; private set; } = "";
-    public Dictionary<string, string> Outputs { get; } = new();   // soort -> .docx-pad
+    // soort -> .docx-pad; wordt op de achtergrond aangevuld terwijl het scherm het leest: daarom thread-safe
+    public System.Collections.Concurrent.ConcurrentDictionary<string, string> Outputs { get; } = new();
     public Dictionary<string, string> Writers { get; } = new();   // soort -> model
     /// <summary>"opname" zolang er opgenomen wordt (of na een crash), daarna "gestopt".</summary>
     public string State { get; private set; } = "opname";
@@ -307,7 +308,7 @@ public class Meeting
     }
 
     // ------------------------------------------------------------------ live
-    void SaveChunk(Chunk c)
+    void SaveChunk(Chunk c, bool required = false)
     {
         var j = new JsonObject
         {
@@ -316,7 +317,11 @@ public class Meeting
         };
         if (c.Speech >= 0) j["spraak"] = Math.Round(c.Speech, 1);
         try { Util.WriteAtomic(Path.ChangeExtension(ChunkPath(c.Seq), ".json"), Util.Json(j)); }
-        catch (Exception e) { Log.Write($"stuk #{c.Seq} bewaren: {e.Message}"); }
+        catch (Exception e)
+        {
+            Log.Write($"stuk #{c.Seq} bewaren: {e.Message}");
+            if (required) throw;    // een nieuw stuk is pas bewaard met zijn gegevens: dan blijft het in het geheugen
+        }
     }
 
     /// <summary>
@@ -384,11 +389,11 @@ public class Meeting
             Seq = seq, Start = start, Dur = pcm.Length / 2.0 / Util.SR, Silent = silent,
             Status = silent ? "stil" : "wachtrij", Tags = tags, Speech = speech,
         };
+        SaveChunk(c, required: true);     // eerst de gegevens op schijf; lukt dat niet, dan blijft het stuk in het geheugen
         lock (_lock)
         {
             _chunks[seq] = c;
             _version++;
-            SaveChunk(c);
         }
         if (!silent) Enqueue(seq);
     }
@@ -936,7 +941,7 @@ public class Meeting
         try
         {
             if (File.Exists(TranscriptPath)) File.Move(TranscriptPath, Path.Combine(Dir, "transcriptie.vorige.md"), true);
-            Outputs.Remove("transcriptie");
+            Outputs.TryRemove("transcriptie", out _);
             Finalize(null);           // zet de eindverwerking meteen op "bezig"
         }
         finally { _redo = false; }

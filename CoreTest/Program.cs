@@ -1623,6 +1623,22 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     long wavBytes = 0;
     Util.StreamAudioFile(wav48, b => wavBytes += b.Length);
     Check(Math.Abs(wavBytes / 32000.0 - 3) < 0.1, $"Import: wav 48 kHz stereo per seconde ingelezen ({wavBytes / 32000.0:0.00} s)");
+    // codereview ronde 6: de ruisvloer volgt geen spraak (monoloog zonder pauze), wel gelijkmatig geluid (ventilator)
+    List<bool> ChunkSilence(byte[] audio)
+    {
+        var got = new List<bool>();
+        var c6 = new Chunker((_, _, _, sil, _, _) => got.Add(sil), 5, 10);
+        for (int i = 0; i < audio.Length; i += 3200) c6.Push(audio[i..Math.Min(audio.Length, i + 3200)]);
+        c6.Flush();
+        return got;
+    }
+    // spraakachtig: luidheid wisselt drie keer per seconde tussen 25 en 100 %, zonder echte pauze
+    var mono = Pcm(180, i => (short)(prnd.Next(-6000, 6000) * (0.625 + 0.375 * Math.Sin(i * 2 * Math.PI * 3 / Util.SR))));
+    var monoGot = ChunkSilence(Hush(1).Concat(mono).ToArray());
+    Check(monoGot.Count > 10 && monoGot.All(s => !s), $"Chunker: 3 minuten spraak zonder pauze blijft spraak ({monoGot.Count(s => s)} van {monoGot.Count} stukken stil)");
+    var fan = Pcm(180, _ => (short)prnd.Next(-1500, 1500));
+    var fanGot = ChunkSilence(Hush(2).Concat(Talk(5)).Concat(fan).ToArray());
+    Check(fanGot.Count > 10 && !fanGot[0] && fanGot.TakeLast(5).All(s => s), $"Chunker: gelijkmatig geluid (ventilator) wordt na een tijd stilte ({string.Join("", fanGot.Select(s => s ? "s" : "+"))})");
     // ronde 3: wav-terugval controleert het formaat
     var sw = typeof(Util).GetMethod("StreamWav", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
     string? WavErr(byte[] bytes)
