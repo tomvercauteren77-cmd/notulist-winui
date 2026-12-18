@@ -158,6 +158,14 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
         ("Agenda\n1. Opening\n2. Budget\n\nAanwezig:\n• Alice\n• Bob\n\n3. Varia", "1. Opening | 2. Budget | 3. Varia", "namen na Aanwezig: zijn geen agendapunten"),
         ("Agenda stuurgroep\n| 01 | Status |\n| 02 | Beslissingen |\n| 03 | Varia |", "01 Status | 02 Beslissingen | 03 Varia", "Word-agendatabel met nummers"),
         ("Teamoverleg\n1. Opening\n2. Budget 2027\n3. Varia", "1. Opening | 2. Budget 2027 | 3. Varia", "zonder regel Agenda"),
+        // derde codereview
+        ("Agenda\n3. Project\n\n3.1 Los onderwerp\n4. Varia", "3. Project | 3.1 Los onderwerp | 4. Varia", "3.1 na een lege regel is geen subpunt"),
+        ("Agenda\n3. Project\nUitleg bij het project\n3.1 Los onderwerp", "3. Project | 3.1 Los onderwerp", "3.1 na gewone tekst is geen subpunt"),
+        ("## Agenda\n### Opening\n### Budget\n### Varia\n\n## Bijlagen\n### Link naar documenten", "Opening | Budget | Varia", "agenda stopt bij de volgende kop ##"),
+        ("Inleiding\nDit is geen agenda.\n\nAgenda\nOpening\nBudget\nVaria", "Opening | Budget | Varia", "losse regels: alleen na de regel Agenda"),
+        ("## Overzicht\n### Opening\n### Budget\n### Varia", "Opening | Budget | Varia", "kop Overzicht is de titel"),
+        ("Agenda\n1. Opening\n2. Budget\n\nAanwezig:\n\n• Alice\n• Bob\n\n3. Varia", "1. Opening | 2. Budget | 3. Varia", "namenlijst na een lege regel"),
+        ("Overzicht van de werkgroepen\n1. Opening\n2. Varia", "1. Opening | 2. Varia", "regel die met Overzicht begint is geen agendatitel"),
     })
     {
         var got = Tree(Parse.AgendaItems(txt));
@@ -170,6 +178,8 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
         ("lijst-onderbroken.docx", "Opening | Budget | Praktisch | Bijlage"),                            // opsomming na een lege regel
         ("agenda-datumvak.pptx", "Status | > communicatie | Beslissingen | Varia"),   // datumvak naast punten op niveau 2; één dia in de sectie
         ("genummerde-secties.pptx", "01 Status | 02 Status: werkgroep B | 03 Varia"), // ander nummer = geen subpunt
+        ("dubbele-status.pptx", "01 Status | 02 Status | 03 Varia"),            // "Status: ..." zonder sectie en zonder nummer: niet toe te wijzen
+        ("losse-subpunten.pptx", "Status | > werkgroep A | Beslissingen | Varia"),  // tekstvak met één regel op niveau 2 blijft subpunt
     })
     {
         var got = Tree(Parse.AgendaItems(DocxIO.ReadDocument(Path.Combine(fx, f))));
@@ -205,6 +215,11 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
               "Verslagprompt bevat de eigen indeling van de agenda");
         Check(Prompts.AgendaText(new Meeting("Zonder", "An", "", new Dictionary<string, string> { ["agenda"] = "1. Opening" }, false)) == "1. Opening",
               "Zonder eigen indeling blijft de agenda het document");
+        Check(Parse.OutlineFor("1. Nieuw\n2. Ander", "- Oud\n  - Sub") is null && Parse.OutlineFor("1. Opening\n2. Budget", "- 1. Opening\n  - 2. Budget") is { Count: 2 },
+              "Eigen indeling die niet bij de agenda past wordt genegeerd");
+        var mo2 = new Meeting("Indeling oud", "An", "", new Dictionary<string, string> { ["agenda"] = "1. Nieuw\n2. Ander", ["agenda_niveaus"] = "- Oud\n  - Sub" }, false);
+        Check(Prompts.AgendaText(mo2) == "1. Nieuw\n2. Ander", "Verslagprompt negeert een indeling die niet bij de agenda past");
+        Check(po.Contains("ingesprongen punt is een onderdeel daarvan en krijgt een vetgedrukte tussentitel"), "Verslagprompt: subpunten van de eigen indeling geen eigen kop");
     }
     string? oud = null;
     var ppt = Path.Combine(dir, "oud.ppt");

@@ -180,10 +180,9 @@ public static class Prompts
     public static string AgendaText(Meeting m)
     {
         var agenda = m.Doc("agenda").Trim();
-        var outline = m.Doc("agenda_niveaus").Trim();
-        if (agenda == "" || outline == "") return agenda;
+        if (agenda == "" || Parse.OutlineFor(agenda, m.Doc("agenda_niveaus")) is not { } own) return agenda;
         return "Indeling van de agendapunten door de notulist (volg deze; een ingesprongen punt is een onderdeel van het " +
-               "hoofdpunt erboven):\n" + outline + "\n\nAgendadocument:\n" + agenda;
+               "hoofdpunt erboven):\n" + Parse.AgendaOutline(own) + "\n\nAgendadocument:\n" + agenda;
     }
 
     public static string Report(Meeting m, string transcript)
@@ -192,9 +191,12 @@ public static class Prompts
         var prev = m.Doc("vorig_verslag").Trim();
         var template = m.Doc("sjabloon").Trim();
         var carried = Carried(m);
+        var outlined = agenda.StartsWith("Indeling van de agendapunten door de notulist");
         var structure = agenda != ""
-            ? "Volg de AGENDA: elk agendapunt wordt een kop \"### <nummer>. <titel>\" in dezelfde volgorde en met dezelfde " +
-              "titels. Per punt: wat besproken werd, eventuele **Beslissing:** en **Actie:** (wie, wat, tegen wanneer). " +
+            ? "Volg de AGENDA: elk " + (outlined ? "hoofdpunt van de indeling door de notulist" : "agendapunt") +
+              " wordt een kop \"### <nummer>. <titel>\" in dezelfde volgorde en met dezelfde titels" +
+              (outlined ? "; een ingesprongen punt is een onderdeel daarvan en krijgt een vetgedrukte tussentitel onder dat hoofdpunt, geen eigen kop. " : ". ") +
+              "Per punt: wat besproken werd, eventuele **Beslissing:** en **Actie:** (wie, wat, tegen wanneer). " +
               "Werd een agendapunt niet besproken, schrijf dan \"Niet besproken.\" Wat buiten de agenda besproken werd, " +
               "komt onder een punt \"Varia\"."
             : "Er is geen agenda: maak zelf een logische indeling in genummerde punten (\"### 1. …\") volgens de volgorde " +
@@ -336,11 +338,19 @@ public static class Parse
         // Staat er een regel "Agenda" (of Dagorde, Agendapunten, Programma; ook als kop), dan begint de agenda daarna;
         // wat erboven staat (inleiding, vorige lijstjes) telt niet, tenzij er na die regel niets gevonden wordt.
         var start = all.FindIndex(IsAgendaContainer);
-        var found = start >= 0 ? ScanAgenda(all.Skip(start + 1).ToList()) : new();
+        var scope = start >= 0 ? all.Skip(start + 1).ToList() : new();
+        // is die titel een kop ("## Agenda"), dan stopt de agenda bij de volgende kop van hetzelfde of een hoger niveau
+        if (start >= 0 && Regex.Match(all[start].Trim(), @"^(#{1,4})\s") is { Success: true } hm)
+        {
+            var end = scope.FindIndex(l => Regex.Match(l.Trim(), @"^(#{1,4})\s") is { Success: true } m2 && m2.Groups[1].Length <= hm.Groups[1].Length);
+            if (end >= 0) scope = scope.Take(end).ToList();
+        }
+        var found = start >= 0 ? ScanAgenda(scope) : new();
         if (found.Count == 0) found = ScanAgenda(all);
         if (found.Count == 0)
-            found = all.Select(l => l.Trim()).Where(l => l != "").Skip(1)
-                .Where(l => !l.StartsWith('>') && !Regex.IsMatch(l, @"^(Dia \d+\b|Agendapunten:)")   // achtergrond van een presentatie
+            found = (start >= 0 ? scope.Select(l => l.Trim()).Where(l => l != "")
+                                : all.Select(l => l.Trim()).Where(l => l != "").Skip(1))
+                .Where(l => !l.StartsWith('>') && !IsAgendaContainer(l) && !Regex.IsMatch(l, @"^(Dia \d+\b|Agendapunten:)")   // achtergrond van een presentatie
                             && !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120)
                 .Select(l => (0, l)).ToList();
         var items = new List<AgendaItem>();
@@ -389,7 +399,19 @@ public static class Parse
         return res.Where(a => a.Text != "").ToList();
     }
 
-    static readonly Regex AgendaWord = new(@"^(agenda|dagorde|agendapunten|programma)\b", RegexOptions.IgnoreCase);
+    /// <summary>
+    /// Eigen indeling (document agenda_niveaus) bij deze agenda, of null als er geen is of als ze niet (meer) bij de agenda
+    /// past: dezelfde punten in dezelfde volgorde, alleen de niveaus mogen verschillen.
+    /// </summary>
+    public static List<AgendaItem>? OutlineFor(string agendaText, string? outline)
+    {
+        if (string.IsNullOrWhiteSpace(outline) || string.IsNullOrWhiteSpace(agendaText)) return null;
+        var own = AgendaFromOutline(outline);
+        var parsed = AgendaItems(agendaText);
+        return own.Count > 0 && own.Select(a => a.Text).SequenceEqual(parsed.Select(a => a.Text)) ? own : null;
+    }
+
+    static readonly Regex AgendaWord = new(@"^(agenda|dagorde|agendapunten|programma)\b|^overzicht:?$", RegexOptions.IgnoreCase);
     static readonly Regex AgendaHead = new(@"^(#{1,4})\s*(\d+(?:\.\d+)*[.)]?\s+.+)$|^(#{2,4})\s+(.+)$");
 
     /// <summary>Titelregel boven de agendapunten: "Agenda", "## Dagorde", "Agendapunten:" (geen opsomming of nummer).</summary>
@@ -421,7 +443,7 @@ public static class Parse
         foreach (var line in lines)
         {
             var l = line.Trim();
-            if (l == "") { top = false; blockBase = null; names = false; continue; }
+            if (l == "") { top = false; blockBase = null; curNum = null; continue; }   // een namenlijst loopt door over lege regels
             if (l.StartsWith('>')) continue;
             var indent = Indent(line);
             if (IsAgendaContainer(line)) { top = false; blockBase = null; curNum = null; names = false; continue; }
@@ -460,7 +482,7 @@ public static class Parse
             else
             {
                 // gewone tekst beëindigt de lijst; na "Aanwezig:" e.d. volgen namen
-                top = false; blockBase = null;
+                top = false; blockBase = null; curNum = null;
                 names = Regex.IsMatch(l, @"^(aanwezig|afwezig|verontschuldigd|deelnemers|genodigden|bijlagen?)\b", RegexOptions.IgnoreCase);
                 continue;
             }

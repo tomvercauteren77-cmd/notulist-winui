@@ -31,6 +31,11 @@ aanwezig heft het ook op.
 - **Rechtsklik** op een agendapunt: Nu bespreken, Hoofdpunt maken, Subpunt maken (onder het hoofdpunt erboven, met
   zijn subpunten). De indeling wordt bij de vergadering bewaard (document agenda_niveaus) en gaat mee naar de AI voor
   het verslag en de assistent. Een andere agenda kiezen of de agenda wissen begint opnieuw.
+- Derde codereview: agenda na een kop "## Agenda" stopt bij de volgende kop "##"; "3.1" na een lege regel of tekst
+  is geen subpunt; namenlijst na "Aanwezig:" ook met een lege regel ertussen; "Overzicht" als titel; PowerPoint: een
+  tekstvak met één regel houdt zijn niveau, dubbele punten ("01 Status", "02 Status") krijgen geen geraden subpunten;
+  eigen indeling die niet (meer) bij de agenda past wordt genegeerd; menu ook met de menutoets; geen dubbele wijziging
+  tegelijk; het verslag maakt van subpunten geen eigen koppen.
 - Bevat ook de verbeteringen uit twee codereviews op de agenda (hieronder, 2.13.1 is niet apart uitgebracht).
 
 ## 2.13.1: codereview agenda

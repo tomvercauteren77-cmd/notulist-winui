@@ -7,6 +7,7 @@ public static class M {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr e);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
   public struct POINT { public int X; public int Y; }
 }
 "@
@@ -43,4 +44,8 @@ try {
     RightClick '01 Status'; Pick 'Hoofdpunt'; "  (eerste punt: menu gesloten met Hoofdpunt uit)"
     RightClick 'werkgroep B'; Pick 'Subpunt maken'
     "4 B sub:      $(Agenda)"; "  status: $(Status)"
+    $r = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent((Rows | Where-Object { $_.Current.Name -eq 'communicatie' } | Select-Object -First 1)); while ($r -and $r.Current.ControlType.ProgrammaticName -ne 'ControlType.ListItem') { $r = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($r) }; $r.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); [M]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep -Milliseconds 300; $r.SetFocus(); Start-Sleep -Milliseconds 300
+    [M]::keybd_event(0x5D, 0, 0, [IntPtr]::Zero); [M]::keybd_event(0x5D, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 800
+    "5 toetsenbord: " + ((Menu | ForEach-Object { $_.Current.Name + $(if ($_.Current.IsEnabled) { '' } else { ' (uit)' }) }) -join ' / ')
+    Pick 'Hoofdpunt maken'; "  status: $(Status)"
 } finally { [M]::SetCursorPos($old.X, $old.Y) | Out-Null; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force $Wd -ErrorAction SilentlyContinue }

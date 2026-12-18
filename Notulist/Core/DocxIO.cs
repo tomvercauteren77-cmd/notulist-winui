@@ -178,8 +178,9 @@ public static class DocxIO
                     if (ph is "title" or "ctrTitle" && title == "") title = string.Join(" ", paras.Select(x => x.Item2));
                     else if (ph is not ("sldNum" or "dt" or "ftr" or "hdr") && paras.Count > 0)
                     {
-                        // niveaus per tekstvak: het laagste niveau in het vak is 0 (sommige sjablonen beginnen op niveau 1)
-                        var min = paras.Min(x => x.Item1);
+                        // niveaus per lijst in een tekstvak: het laagste niveau is 0 (sommige sjablonen beginnen op niveau 1);
+                        // een vak met één regel behoudt zijn niveau (een los subpunt blijft een subpunt)
+                        var min = paras.Count >= 2 ? paras.Min(x => x.Item1) : 0;
                         lines.AddRange(paras.Select(x => (x.Item1 - min, x.Item2)));
                     }
                 }
@@ -255,7 +256,10 @@ public static class DocxIO
                     }
                     if (ix >= 0) { section = ix; continue; }
                     for (int k = 0; k < items.Count; k++)
-                        if ((section is null || section == k) && SubOf(title, items[k].Text) is string sub && !found[k].Contains(sub))
+                        // zonder begonnen sectie en met twee punten met dezelfde naam ("01 Status", "02 Status") is een
+                        // titel "Status: ..." zonder nummer niet toe te wijzen
+                        if ((section == k || section is null && (items.Count(x => Key(x.Text) == Key(items[k].Text)) == 1 || Regex.IsMatch(title, @"^\d{1,2}[.)]?\s")))
+                            && SubOf(title, items[k].Text) is string sub && !found[k].Contains(sub))
                         {
                             found[k].Add(sub);
                             if (section == k) inSection[k] = true;
