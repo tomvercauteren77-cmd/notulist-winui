@@ -298,15 +298,17 @@ public static class Gemini
     static (string Text, string Finish) Finish(string model, string text, string finish)
     {
         text = text.Trim();
-        // leeg zonder afsluitreden: geen bewijs van stilte, maar een onvolledig antwoord
-        if (text == "" && finish is "" or "FINISH_REASON_UNSPECIFIED")
-            throw new AiException($"{model} gaf een leeg antwoord zonder afsluitreden", true);
+        // zonder geldige afsluitreden is een antwoord nooit volledig: leeg is dan geen bewijs van stilte, en tekst kan
+        // afgebroken zijn (een volledig antwoord van generateContent heeft altijd een finishReason)
+        if (finish is "" or "FINISH_REASON_UNSPECIFIED")
+            throw new AiException(text == "" ? $"{model} gaf een leeg antwoord zonder afsluitreden"
+                                             : $"{model} gaf een antwoord zonder afsluitreden ({text.Length} tekens); mogelijk onvolledig", true);
         if (finish == "MAX_TOKENS")
         {
             Log.Write($"{model}: antwoord afgekapt (MAX_TOKENS), herhalingen verwijderd");
             return (Util.Dedupe(text), finish);
         }
-        if (finish is not ("STOP" or "FINISH_REASON_UNSPECIFIED" or ""))
+        if (finish != "STOP")
             throw new AiException($"{model} gaf geen volledig antwoord (finishReason {finish})" +
                                   (text == "" ? "" : $"; {text.Length} tekens ontvangen"));
         return (Util.Dedupe(text), "STOP");

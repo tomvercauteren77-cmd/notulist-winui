@@ -107,7 +107,16 @@ while (Get-Process Notulist -ErrorAction SilentlyContinue | Where-Object { $_.Pa
 # de vorige versie terug, zodat Notulist altijd startbaar blijft.
 $new = "$InstallDir.nieuw"
 $old = "$InstallDir.vorige"
-foreach ($d in $new, $old) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
+# Staat er nog een ".vorige" met Notulist.exe, dan is dat de laatst werkende versie: Notulist ruimt ze pas op na een
+# geslaagde start van de nieuwe. Een onderbroken installatie (installatiemap weg, of nieuwe versie nooit bevestigd) mag ze
+# dus niet wissen.
+$keepOld = Test-Path (Join-Path $old 'Notulist.exe')
+if ($keepOld -and -not (Test-Path $InstallDir)) {
+    Write-Host '> Onderbroken vorige installatie gevonden: de laatst werkende versie wordt eerst teruggezet'
+    Rename-Retry $old (Split-Path -Leaf $InstallDir)
+    $keepOld = $false
+}
+foreach ($d in @($new) + @(if (-not $keepOld) { $old })) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
 New-Item -ItemType Directory -Force $new | Out-Null
 Copy-Item (Join-Path $here 'app\*') $new -Recurse -Force
 foreach ($f in 'install.ps1', 'uninstall.cmd', 'LEESMIJ.txt') { Copy-Item (Join-Path $here $f) $new -Force }
@@ -118,7 +127,10 @@ if (-not (Test-Path (Join-Path $new 'Notulist.exe')) -or $got -lt $want) {
     throw "Kopiëren onvolledig ($got van $want bestanden); de vorige versie blijft staan."
 }
 if (Test-Path $InstallDir) {
-    try { Rename-Retry $InstallDir (Split-Path -Leaf $old) }
+    # nog niet bevestigde versie (de laatst werkende staat al als .vorige): opzij als .mislukt, .vorige blijft de terugval
+    $aside = if ($keepOld) { "$InstallDir.mislukt" } else { $old }
+    if ($keepOld -and (Test-Path $aside)) { Remove-Item -Recurse -Force $aside }
+    try { Rename-Retry $InstallDir (Split-Path -Leaf $aside) }
     catch {
         Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
         throw "De huidige versie is nog in gebruik ($($_.Exception.Message)). Sluit Notulist en probeer opnieuw; er is niets gewijzigd."

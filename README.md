@@ -26,6 +26,14 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Nieuw in 2.11.3: acceptatievoorwaarden
+
+- **Gemini**: ook een niet-leeg antwoord zonder geldige afsluitreden telt niet als volledig (R05).
+- **Installatie**: werd een vorige installatie onderbroken (installatiemap al opzij gezet, of nieuwe versie nog niet
+  bevestigd), dan blijft de laatst werkende versie bewaard en wordt ze teruggezet in plaats van gewist (R06).
+- **Tests**: reeks maken en verwijderen terwijl audio niet op schijf kan en de reddingslocatie onbeschikbaar is (R01),
+  op scherm en in de kerntests. Testverslag: `docs/testverslag-2.11.3.md`.
+
 ## Nieuw in 2.11.2: code-review door ChatGPT
 
 - **Verslagen, documenten en instellingen** worden atomair geschreven: een crash of volle schijf laat nooit een half

@@ -623,6 +623,29 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     Directory.Delete(block);
     dm.Close();
 
+    // R01: ook de reddingslocatie is onbeschikbaar: veiligstellen faalt, de audio blijft in het geheugen (de vergadering
+    // blijft dan open en de reeks ongewijzigd), en zodra de map weer schrijfbaar is, komt alles alsnog op schijf
+    var rm = new Meeting("Redding geblokkeerd", "An", "", null, false);
+    var rblock = Path.Combine(rm.Dir, "stukken", "00000.wav.tmp");
+    Directory.CreateDirectory(rblock);
+    var gered = Path.Combine(Path.GetDirectoryName(Config.Path)!, "gered", Path.GetFileName(rm.Dir));
+    Directory.CreateDirectory(Path.GetDirectoryName(gered)!);
+    File.WriteAllText(gered, "geen map: de reddingslocatie is niet beschikbaar");
+    var rch = new Chunker(rm.AddChunk, 5, 10);
+    var rsp = Speech(12, 9);
+    for (int i = 0; i < rsp.Length; i += 3200) rch.Push(rsp[i..(i + 3200)]);
+    rch.Flush();
+    bool rThrew = false;
+    try { rm.RescueUnsaved(); } catch { rThrew = true; }
+    Check(rThrew && rm.Snapshot().Unsaved == 2 && rm.SaveUnsaved() == 2,
+          "R01 Reddingslocatie onbeschikbaar: veiligstellen faalt, beide stukken blijven in het geheugen");
+    Directory.Delete(rblock);
+    File.Delete(gered);
+    Check(rm.SaveUnsaved() == 0 && Util.ReadPcmFile(Path.Combine(rm.Dir, "stukken", "00000.wav")).Length > 0
+          && Util.ReadPcmFile(Path.Combine(rm.Dir, "stukken", "00001.wav")).Length > 0,
+          "R01 Na herstel: de audio staat alsnog volledig in de map van de vergadering");
+    rm.Close();
+
     // NT02b metagegevens: wav zonder (geldige) json is na het openen niet "klaar" maar opnieuw te verwerken
     var mm = Recorded("Metagegevens", 12, 10);
     await Idle(mm);
@@ -776,6 +799,17 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     try { await Gemini.Generate("m", new JsonArray(Gemini.Text("x")), attempts: 1); } catch (AiException e) { noFinish = e.Message; }
     Gemini.FakeResponse = null;
     Check(noFinish?.Contains("zonder afsluitreden") == true, "R05 Gemini: leeg antwoord zonder afsluitreden is een fout");
+    // R05: ook een niet-leeg antwoord zonder geldige afsluitreden is niet volledig (Core/Ai.cs, Finish)
+    var r05 = new List<string>();
+    foreach (var fin in new[] { "", "FINISH_REASON_UNSPECIFIED", "SAFETY", "STOP" })
+    {
+        Gemini.FakeResponse = (_, _) => ("Een stuk tekst dat zomaar stopt", fin);
+        try { var (t, f) = await Gemini.GenerateFull("m", new JsonArray(Gemini.Text("x")), attempts: 1); r05.Add($"{fin}=ok:{f}"); }
+        catch (AiException e) { r05.Add($"{fin}=fout:{e.Transient}"); }
+    }
+    Gemini.FakeResponse = null;
+    Check(string.Join(" ", r05) == "=fout:True FINISH_REASON_UNSPECIFIED=fout:True SAFETY=fout:False STOP=ok:STOP",
+          "R05 Gemini: niet-leeg antwoord zonder geldige afsluitreden is niet volledig: " + string.Join(" ", r05));
     // R05: afgekapt of onvolledig actie-antwoord laat de lijst staan
     var ac5 = new Meeting("Acties onvolledig", "An", "", null, false,
                           carried: [new ActionItem { Wat = "overgenomen actie", Overgenomen = true, Id = "c1" }]);
