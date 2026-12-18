@@ -118,12 +118,29 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
     var t1 = DocxIO.ReadDocument(Path.Combine(fx, "agenda-dia.pptx"));
     var a1 = Parse.Agenda(t1);
     Check(string.Join(" | ", a1) == "Opening | Verslag vorige vergadering | Budget 2027 | Rondvraag"
-          && t1.Contains("• Investeringen") && t1.Contains("Voorstel: 5000 euro") && !t1.Contains("Verborgen dia"),
+          && t1.Contains("  - Investeringen") && t1.Contains("Voorstel: 5000 euro") && !t1.Contains("Verborgen dia"),
           "PowerPoint met agendadia: hoofdpunten zijn de agendapunten, verborgen dia valt weg: " + string.Join(" | ", a1));
     var t2 = DocxIO.ReadDocument(Path.Combine(fx, "titels.pptx"));
     var a2 = Parse.Agenda(t2);
     Check(string.Join(" | ", a2) == "Welkom | Stand van zaken project | Planning" && t2.Contains("Fase 2 – maart"),
           "PowerPoint zonder agendadia: diatitels (zonder titeldia) zijn de agendapunten, tabellen leesbaar: " + string.Join(" | ", a2));
+    // twee niveaus: subpunten in Word, in een PowerPoint-sectie ("Status: werkgroep"), en met opsommingstekens in tekst
+    static string Tree(List<AgendaItem> l) => string.Join(" | ", l.Select(a => a.Level == 0 ? a.Text : "> " + a.Text));
+    Check(Tree(Parse.AgendaItems(t1)) == "Opening | Verslag vorige vergadering | Budget 2027 | > Investeringen | Rondvraag",
+          "PowerPoint: punt op een lager niveau van de agendadia is een subpunt");
+    var wt = Tree(Parse.AgendaItems(DocxIO.ReadDocument(Path.Combine(fx, "agenda-subpunten.docx"))));
+    Check(wt == "Gebed | Goedkeuring en opvolging verslag vorige vergadering | Project A | > Algemene stand van zaken | > Opvolging van de vorige actie | " +
+               "Pastoraal plan | > Reacties op de bekendmaking | > Gesprek met de partner | > Opstart lokale trajecten | Planning voorjaar | " +
+               "Opvolging situatie in de regio | > Beknopt verslag van het gesprek | > Vraag om een gesprek | Varia",
+          "Word: opsomming onder genummerde punten wordt subpunt: " + wt);
+    var st = Parse.AgendaItems(DocxIO.ReadDocument(Path.Combine(fx, "status-secties.pptx")));
+    Check(Tree(st) == "01 Status | > werkgroep A | > werkgroep B | > communicatie | 02 Beslissingen | 03 Varia"
+          && st[1].Label == "01 Status › werkgroep A",
+          "PowerPoint: weinig agendapunten, subpunten uit de dia's \"Status: werkgroep\" (zonder datum): " + Tree(st));
+    var tt = Tree(Parse.AgendaItems("Agenda\n1. Gebed\n2. Project\n•\tStand van zaken\n•\tOpvolging\n3. Varia\n3.1 Datum volgende vergadering"));
+    Check(tt == "1. Gebed | 2. Project | > Stand van zaken | > Opvolging | 3. Varia | > 3.1 Datum volgende vergadering",
+          "Tekst: opsommingstekens onder genummerde punten en 3.1 zijn subpunten: " + tt);
+    Check(Tree(Parse.AgendaItems("• Opening\n• Budget\n• Varia")) == "Opening | Budget | Varia", "Tekst: alleen opsommingstekens = hoofdpunten");
     string? oud = null;
     var ppt = Path.Combine(dir, "oud.ppt");
     File.WriteAllBytes(ppt, [1, 2, 3]);

@@ -26,7 +26,16 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
-## Nieuw in 2.12.0: PowerPoint als agenda
+## Nieuw in 2.13.0: agenda met subpunten
+
+- **Twee niveaus**: subpunten uit Word (opsomming onder genummerde punten, lijstniveaus), tekst ("3.1", ingesprongen,
+  opsommingstekens) en PowerPoint (lager niveau op de agendadia). Heeft een agendadia maar een paar punten, dan worden
+  dia's als "Status: werkgroep" subpunten van Status (datum achteraan valt weg).
+- **Vinkje Subpunten** boven de agenda: aan = punten en subpunten (ingesprongen), uit = alleen hoofdpunten. Onthouden;
+  een agenda van meer dan 16 punten begint met alleen de hoofdpunten.
+- Een subpunt aanduiden zet "Hoofdpunt › subpunt" in de tijdlijn voor het verslag en een kopje "### subpunt" in de notities.
+
+## 2.12.0: PowerPoint als agenda
 
 - **Agenda uit PowerPoint (.pptx)**: heeft de presentatie een dia *Agenda* (of *Dagorde*, *Programma*), dan worden de
   hoofdpunten daarvan de agendapunten; anders is elke diatitel een punt (titeldia en verborgen dia's niet). Tabellen

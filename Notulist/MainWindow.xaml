@@ -300,13 +300,17 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock VerticalAlignment="Center">
+                        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
                             <Run Text="Agenda" FontWeight="SemiBold" />
                             <Run Text="  dubbelklik = nu bespreken, F8 = volgend punt" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </TextBlock>
-                        <Button Grid.Column="1" Content="Nu bespreken" Click="AgendaMarkSelected_Click" />
-                        <Button Grid.Column="2" Click="AgendaNext_Click" AutomationProperties.Name="Volgend punt" ToolTipService.ToolTip="F8">
+                        <CheckBox x:Name="AgendaSubCheck" Grid.Column="1" Content="Subpunten" MinWidth="0" IsEnabled="False"
+                                  Click="AgendaSubCheck_Click" AutomationProperties.Name="Subpunten tonen"
+                                  ToolTipService.ToolTip="Agendapunten op twee niveaus tonen (uit: alleen de hoofdpunten)" />
+                        <Button Grid.Column="2" Content="Nu bespreken" Click="AgendaMarkSelected_Click" />
+                        <Button Grid.Column="3" Click="AgendaNext_Click" AutomationProperties.Name="Volgend punt" ToolTipService.ToolTip="F8">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <TextBlock Text="Volgend punt" />
                                 <FontIcon Glyph="&#xE893;" FontSize="12" />

@@ -286,23 +286,73 @@ public static class Parse
         catch { return ([], []); }
     }
 
-    public static List<string> Agenda(string text)
+    /// <summary>Alleen de hoofdpunten van de agenda.</summary>
+    public static List<string> Agenda(string text) => AgendaItems(text).Where(i => i.Level == 0).Select(i => i.Text).ToList();
+
+    /// <summary>
+    /// Agendapunten op twee niveaus. Hoofdpunt: "## kop", "- punt", "1. punt". Subpunt: "### kop", een ingesprongen
+    /// "  - punt", "3.1 punt", of een opsommingsteken (•, ◦, o) onder genummerde punten (zoals in een Word-agenda met
+    /// "3. Project" en daaronder "• Stand van zaken"). Regels met "&gt;" (achtergrond uit een presentatie) tellen niet.
+    /// </summary>
+    public static List<AgendaItem> AgendaItems(string text)
     {
-        var items = new List<string>();
-        var lines = text.Split('\n').Select(l => l.Trim()).Where(l => l != "").ToList();
-        foreach (var l in lines)
+        var found = new List<(int Level, string Text)>();
+        var lines = text.Replace("\r", "").Split('\n').Select(l => l.Replace("\t", "    ")).Where(l => l.Trim() != "").ToList();
+        bool top = false;                       // er staat al een hoofdpunt dat geen opsommingsteken is
+        foreach (var line in lines)
         {
-            var m = Regex.Match(l, @"^(?:#{1,4}\s*)?(?:-\s*)?(\d+(?:\.\d+)*[.)]?\s+.+)$");
-            if (!m.Success) m = Regex.Match(l, @"^-\s+(.+)$");
-            if (!m.Success) m = Regex.Match(l, @"^#{2,4}\s+(.+)$");
-            if (!m.Success) continue;
-            var item = Regex.Replace(m.Groups[1].Value, "[*_`]", "").Trim();
-            if (!Regex.IsMatch(item, @"^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$")) items.Add(item);
+            var indent = line.Length - line.TrimStart().Length;
+            var l = line.Trim();
+            if (l.StartsWith('>')) continue;
+            int level;
+            string item;
+            Match m;
+            if ((m = Regex.Match(l, @"^(#{1,4})\s*(\d+(?:\.\d+)*[.)]?\s+.+)$")).Success || (m = Regex.Match(l, @"^(#{2,4})\s+(.+)$")).Success)
+            {
+                item = m.Groups[2].Value;
+                level = m.Groups[1].Length >= 3 || Regex.IsMatch(item, @"^\d+\.\d+") ? 1 : 0;
+            }
+            else if ((m = Regex.Match(l, @"^[-*]\s+(.+)$")).Success)
+            {
+                item = m.Groups[1].Value;
+                level = indent >= 2 || Regex.IsMatch(item, @"^\d+\.\d+\s") ? 1 : 0;
+            }
+            else if ((m = Regex.Match(l, @"^(\d+(?:\.\d+)*)[.)]?\s+.+$")).Success)
+            {
+                item = l;
+                level = m.Groups[1].Value.Contains('.') || indent >= 2 ? 1 : 0;
+            }
+            else if ((m = Regex.Match(l, @"^[•◦▪‣·o]\s+(.+)$")).Success)
+            {
+                item = m.Groups[1].Value;
+                level = top ? 1 : 0;
+            }
+            else continue;
+            item = Regex.Replace(item, "[*_`]", "").Trim();
+            if (item == "" || Regex.IsMatch(item, @"^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$")) continue;
+            if (level == 0 && !Regex.IsMatch(l, @"^[•◦▪‣·o]\s")) top = true;
+            found.Add((level, item));
         }
-        if (items.Count == 0)
-            items = lines.Skip(1).Where(l => !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120).ToList();
+        if (found.Count == 0)
+            found = lines.Skip(1).Select(l => l.Trim())
+                .Where(l => !l.StartsWith('>') && !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120)
+                .Select(l => (0, l)).ToList();
+        var items = new List<AgendaItem>();
+        string? parent = null;
+        foreach (var (level, t) in found)
+        {
+            if (level == 0 || parent is null) { items.Add(new AgendaItem(t, 0, "")); parent = t; }
+            else items.Add(new AgendaItem(t, 1, parent));
+        }
         return items;
     }
+}
+
+/// <summary>Een agendapunt (niveau 0) of subpunt (niveau 1, met zijn hoofdpunt).</summary>
+public record AgendaItem(string Text, int Level, string Parent)
+{
+    /// <summary>Naam in de tijdlijn en de notities: een subpunt met zijn hoofdpunt erbij.</summary>
+    public string Label => Level == 0 ? Text : $"{Parent} › {Text}";
 }
 
 /// <summary>Stemvoorbeelden (experimenteel) in &lt;data&gt;\stemmen\&lt;naam&gt;.wav.</summary>

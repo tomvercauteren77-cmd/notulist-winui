@@ -45,8 +45,11 @@ public sealed partial class MainWindow : Window
     List<(uint Id, string Name)> _devices = new();
     readonly List<string> _people;
     readonly Dictionary<string, CheckBox> _present = new();
-    List<string> _agendaItems = new();
+    List<AgendaItem> _agendaAll = new();     // alle punten met subpunten
+    List<AgendaItem> _agendaShown = new();   // wat de lijst toont (zonder subpunten als het vinkje uit staat)
+    List<string> _agendaItems = new();       // de namen (Label) van _agendaShown: tijdlijn, notities, index
     int? _agendaCurrent;
+    const int AgendaMaxWithSub = 16;         // langere agenda: standaard alleen de hoofdpunten
     List<AgendaMark> _agendaPending = new();
     readonly object _voiceLock = new();
     (string Name, List<byte> Pcm, int Need)? _voiceCapture;
@@ -488,8 +491,14 @@ public sealed partial class MainWindow : Window
             _docs.Clear();
             foreach (var (k, v) in m.Docs) _docs[k] = ("uit de vergadering", v);
             foreach (var k in new[] { "agenda", "vorig_verslag", "sjabloon" }) DocUi(k);
-            _agendaItems = _docs.TryGetValue("agenda", out var ag) ? Parse.Agenda(ag.Text) : new();
+            SetAgendaText(_docs.TryGetValue("agenda", out var ag) ? ag.Text : null);
             var marks = m.AgendaMarks;
+            // laatst aangeduid subpunt bij een lijst zonder subpunten: toon het als subpunt (vinkje aan)
+            if (marks.Count > 0 && !_agendaItems.Contains(marks[^1].Item) && _agendaAll.Any(a => a.Label == marks[^1].Item))
+            {
+                AgendaSubCheck.IsChecked = true;
+                ApplyAgendaLevels();
+            }
             _agendaCurrent = marks.Count > 0 && _agendaItems.IndexOf(marks[^1].Item) is int ix and >= 0 ? ix : null;
             _agendaPending = new();
             RenderAgenda();
@@ -1073,10 +1082,12 @@ public sealed partial class MainWindow : Window
         }
         if (kind == "agenda")
         {
-            _agendaItems = Parse.Agenda(text);
             _agendaCurrent = null;
-            RenderAgenda();
-            SetStatus($"Agenda: {_agendaItems.Count} punten");
+            SetAgendaText(text);
+            var main = _agendaAll.Count(a => a.Level == 0);
+            var sub = _agendaAll.Count - main;
+            SetStatus($"Agenda: {main} punten" + (sub == 0 ? "" : $" en {sub} subpunten" +
+                      (AgendaSubCheck.IsChecked == true ? "" : " (lange agenda: alleen de hoofdpunten getoond; vink Subpunten aan om alles te zien)")));
             return;
         }
         var (present, absent) = Parse.Attendees(text);
@@ -1107,9 +1118,8 @@ public sealed partial class MainWindow : Window
         if (kind == "sjabloon" && Series.Current is { Length: > 0 } cur) Series.Set(cur, "sjabloon", null);
         if (kind == "agenda")
         {
-            _agendaItems = new();
             _agendaCurrent = null;
-            RenderAgenda();
+            SetAgendaText(null);
         }
     }
 
@@ -1250,6 +1260,40 @@ public sealed partial class MainWindow : Window
         ? _devices[MicBox.SelectedIndex].Id : Recorder.WaveMapper;
 
     // ------------------------------------------------------------------ agenda
+    /// <summary>Agenda (tekst van het document, of null) inlezen. Subpunten worden getoond volgens de bewaarde keuze,
+    /// behalve bij een lange agenda: dan eerst alleen de hoofdpunten.</summary>
+    void SetAgendaText(string? text)
+    {
+        _agendaCurrent = null;
+        _agendaAll = text is null ? new() : Parse.AgendaItems(text);
+        var hasSub = _agendaAll.Any(a => a.Level > 0);
+        AgendaSubCheck.IsEnabled = hasSub;
+        AgendaSubCheck.IsChecked = hasSub && Config.Bool("agenda_subpoints") && _agendaAll.Count <= AgendaMaxWithSub;
+        ApplyAgendaLevels();
+    }
+
+    /// <summary>Getoonde punten bijwerken; het huidige punt blijft aangeduid (of zijn hoofdpunt als subpunten wegvallen).</summary>
+    void ApplyAgendaLevels()
+    {
+        var curLabel = _agendaCurrent is int c && c < _agendaShown.Count ? _agendaShown[c] : null;
+        _agendaShown = AgendaSubCheck.IsChecked == true ? _agendaAll : _agendaAll.Where(a => a.Level == 0).ToList();
+        _agendaItems = _agendaShown.Select(a => a.Label).ToList();
+        if (curLabel != null)
+        {
+            var ix = _agendaShown.IndexOf(curLabel);
+            if (ix < 0 && curLabel.Level > 0) ix = _agendaShown.FindIndex(a => a.Level == 0 && a.Text == curLabel.Parent);
+            _agendaCurrent = ix >= 0 ? ix : null;
+        }
+        RenderAgenda();
+    }
+
+    void AgendaSubCheck_Click(object sender, RoutedEventArgs e)
+    {
+        var on = AgendaSubCheck.IsChecked == true;
+        if (!Config.Set("agenda_subpoints", on)) SetStatus("⚠ Keuze voor subpunten niet bewaard: " + Config.LastError);
+        ApplyAgendaLevels();
+    }
+
     void RenderAgenda()
     {
         AgendaList.Items.Clear();
@@ -1265,14 +1309,15 @@ public sealed partial class MainWindow : Window
         for (int i = 0; i < _agendaItems.Count; i++)
         {
             bool cur = i == _agendaCurrent, done = _agendaCurrent is int c && i < c;
-            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 1, 6, 1), CornerRadius = new CornerRadius(4) };
+            var sub = i < _agendaShown.Count && _agendaShown[i].Level > 0;
+            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(sub ? 30 : 6, 1, 6, 1), CornerRadius = new CornerRadius(4) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             if (cur) row.Background = CurrentBg;
             var mark = new TextBlock { Text = cur ? "▶" : done ? "✓" : "", Foreground = cur ? Render.AgendaBrush : Res("TextFillColorSecondaryBrush") };
             var txt = new TextBlock
             {
-                Text = _agendaItems[i], TextWrapping = TextWrapping.Wrap, FontSize = 15,
+                Text = sub ? _agendaShown[i].Text : _agendaItems[i], TextWrapping = TextWrapping.Wrap, FontSize = sub ? 14 : 15,
                 FontWeight = cur ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
                 Foreground = cur ? CurrentFg : done ? Res("TextFillColorSecondaryBrush") : Res("TextFillColorPrimaryBrush"),
             };
@@ -1310,11 +1355,13 @@ public sealed partial class MainWindow : Window
         AgendaList.SelectedIndex = idx;
         AgendaList.ScrollIntoView(AgendaList.Items[idx]);
         // kopje in de eigen notities, zodat je notities per agendapunt staan
+        // (een subpunt krijgt een kleiner kopje onder zijn hoofdpunt)
         var notes = NotesBox.Text.Replace("\r\n", "\n").Replace('\r', '\n');
-        if (!notes.Contains(item))
+        var head = idx < _agendaShown.Count && _agendaShown[idx].Level > 0 ? "### " + _agendaShown[idx].Text : "## " + item;
+        if (!notes.Split('\n').Any(l => l.Trim() == head))
         {
             var sep = notes.Trim() == "" ? "" : notes.EndsWith('\n') ? "\n" : "\n\n";
-            NotesBox.Text = notes + sep + "## " + item + "\n";
+            NotesBox.Text = notes + sep + head + "\n";
             NotesBox.SelectionStart = NotesBox.Text.Length;
         }
         SetStatus($"Agendapunt: {item}");

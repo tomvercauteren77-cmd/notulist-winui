@@ -34,6 +34,7 @@ public static class Config
         ["own_name"] = "",
         ["output"] = "samenvatting",
         ["use_voices"] = false,
+        ["agenda_subpoints"] = true,        // agendapunten op twee niveaus tonen (bij een lange agenda toch alleen hoofdpunten)
         ["silence_warn_seconds"] = 30,
         ["network_wait_seconds"] = 900,
         ["series_current"] = "",

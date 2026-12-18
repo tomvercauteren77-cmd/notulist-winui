@@ -60,6 +60,8 @@ Kies je een reeks, dan staan het **verslag van de vorige keer** en de **open act
 - **Woordenlijst**: namen, systemen, vakjargon, één per regel. Notulist schrijft ze precies zo, ook als ze anders klinken. Dit maakt het grootste verschil in kwaliteit.
 - **Documenten**:
   - **Agenda**: de agendapunten verschijnen links en het verslag volgt ze. Word, tekst of **PowerPoint (.pptx)**: heeft de presentatie een dia *Agenda* (of *Dagorde*, *Programma*), dan zijn de hoofdpunten daarvan de agendapunten; anders is elke diatitel een punt (de titeldia en verborgen dia's niet). De inhoud van de dia's gaat mee als achtergrond voor het verslag.
+    - **Subpunten**: in Word een opsomming onder een genummerd punt (of een lager lijstniveau), in tekst "3.1" of een ingesprongen punt, in PowerPoint een punt op een lager niveau van de agendadia. Heeft de agendadia maar een paar punten (bv. *Status, Beslissingen, Varia*), dan worden dia's met een titel als *Status: werkgroep* subpunten van *Status*.
+    - Vinkje **Subpunten** boven de agenda: aan = punten en subpunten, uit = alleen de hoofdpunten. Je keuze wordt onthouden; bij een lange agenda (meer dan 16 punten) begint Notulist met alleen de hoofdpunten. Een subpunt krijgt in je notities een kleiner kopje (### …).
   - **Vorig verslag**: de deelnemers worden overgenomen; het verslag neemt de stijl over en geeft de opvolging van de actiepunten.
   - **Sjabloon**: een voorbeeld van hoe het verslag eruit moet zien (koppen, vaste onderdelen); bij een reeks wordt het onthouden.
 - **Na afloop**: *Samenvatting* (kernpunten, beslissingen, acties) of *Verslag* (notulen volgens de agenda). **Geschreven door**: Gemini, Claude of ChatGPT.

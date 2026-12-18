@@ -24,19 +24,54 @@ public static class DocxIO
         return sb.ToString().Trim();
     }
 
-    static string ParaPrefix(XElement p)
+    /// <summary>Lijstopmaak uit word/numbering.xml: (numId, ilvl) → numFmt (decimal, bullet, ...).</summary>
+    sealed class ListInfo
     {
-        var ppr = p.Element(W + "pPr");
-        if (ppr is null) return "";
-        var val = (string?)ppr.Element(W + "pStyle")?.Attribute(W + "val") ?? "";
-        var m = Regex.Match(val, @"(?:heading|kop)\s*(\d)", RegexOptions.IgnoreCase);
-        if (m.Success) return new string('#', Math.Min(int.Parse(m.Groups[1].Value), 4)) + " ";
-        if (Regex.IsMatch(val, "^(title|titel)", RegexOptions.IgnoreCase)) return "# ";
-        if (ppr.Element(W + "numPr") is not null || Regex.IsMatch(val, "list|lijst", RegexOptions.IgnoreCase)) return "- ";
-        return "";
+        public Dictionary<(string, int), string> Fmt = new();
+        public bool NumberedTop;          // in de huidige lijst kwam al een genummerd hoofdpunt voor
     }
 
-    static void Walk(XElement elem, List<string> outl)
+    static ListInfo ReadNumbering(ZipArchive z)
+    {
+        var li = new ListInfo();
+        if (z.GetEntry("word/numbering.xml") is not { } e) return li;
+        XDocument d;
+        using (var s = e.Open()) d = XDocument.Load(s);
+        var abs = new Dictionary<string, Dictionary<int, string>>();
+        foreach (var a in d.Root!.Elements(W + "abstractNum"))
+        {
+            var lv = new Dictionary<int, string>();
+            foreach (var l in a.Elements(W + "lvl"))
+                lv[(int?)l.Attribute(W + "ilvl") ?? 0] = (string?)l.Element(W + "numFmt")?.Attribute(W + "val") ?? "";
+            abs[(string?)a.Attribute(W + "abstractNumId") ?? ""] = lv;
+        }
+        foreach (var n in d.Root!.Elements(W + "num"))
+            if ((string?)n.Element(W + "abstractNumId")?.Attribute(W + "val") is { } aid && abs.TryGetValue(aid, out var lv))
+                foreach (var (ilvl, fmt) in lv) li.Fmt[((string?)n.Attribute(W + "numId") ?? "", ilvl)] = fmt;
+        return li;
+    }
+
+    static string ParaPrefix(XElement p, ListInfo li)
+    {
+        var ppr = p.Element(W + "pPr");
+        if (ppr is null) { li.NumberedTop = false; return ""; }
+        var val = (string?)ppr.Element(W + "pStyle")?.Attribute(W + "val") ?? "";
+        var m = Regex.Match(val, @"(?:heading|kop)\s*(\d)", RegexOptions.IgnoreCase);
+        if (m.Success) { li.NumberedTop = false; return new string('#', Math.Min(int.Parse(m.Groups[1].Value), 4)) + " "; }
+        if (Regex.IsMatch(val, "^(title|titel)", RegexOptions.IgnoreCase)) { li.NumberedTop = false; return "# "; }
+        var num = ppr.Element(W + "numPr");
+        if (num is null && !Regex.IsMatch(val, "list|lijst", RegexOptions.IgnoreCase)) { li.NumberedTop = false; return ""; }
+        // niveau in de lijst; een opsomming (bullet) op niveau 0 direct onder genummerde punten is een subpunt
+        var numId = (string?)num?.Element(W + "numId")?.Attribute(W + "val") ?? "";
+        var ilvl = (int?)num?.Element(W + "ilvl")?.Attribute(W + "val") ?? 0;
+        var fmt = li.Fmt.GetValueOrDefault((numId, ilvl), "");
+        var level = ilvl;
+        if (ilvl == 0 && fmt is not ("bullet" or "" or "none")) li.NumberedTop = true;
+        else if (ilvl == 0 && fmt == "bullet" && li.NumberedTop) level = 1;
+        return new string(' ', 2 * Math.Min(level, 3)) + "- ";
+    }
+
+    static void Walk(XElement elem, List<string> outl, ListInfo li)
     {
         foreach (var ch in elem.Elements())
         {
@@ -44,8 +79,8 @@ public static class DocxIO
             {
                 var t = ParaText(ch);
                 if (t == "") continue;
-                var pre = ParaPrefix(ch);
-                if (pre == "- ") t = t.TrimStart('•', '·', '-', '–', ' ', '\t', ' ');
+                var pre = ParaPrefix(ch, li);
+                if (pre.EndsWith("- ")) t = t.TrimStart('•', '·', '-', '–', ' ', '\t', ' ');
                 outl.Add(pre + t);
             }
             else if (ch.Name == W + "tbl")
@@ -59,7 +94,7 @@ public static class DocxIO
                 outl.Add("");
             }
             else if (ch.Name == W + "sdt" || ch.Name == W + "sdtContent" || ch.Name == W + "customXml" || ch.Name == W + "smartTag")
-                Walk(ch, outl);
+                Walk(ch, outl, li);
         }
     }
 
@@ -80,7 +115,7 @@ public static class DocxIO
         XDocument doc;
         using (var s = entry.Open()) doc = XDocument.Load(s);
         var outl = new List<string>();
-        Walk(doc.Root!.Element(W + "body") ?? doc.Root!, outl);
+        Walk(doc.Root!.Element(W + "body") ?? doc.Root!, outl, ReadNumbering(z));
         return Regex.Replace(string.Join("\n", outl), @"\n{3,}", "\n\n").Trim();
     }
 
@@ -131,7 +166,10 @@ public static class DocxIO
                 {
                     var cells = el.Elements(A + "tc").Select(tc => string.Join(" ", tc.Descendants(A + "p").Select(SlidePara)).Trim())
                         .Where(c => c != "").ToList();
-                    if (cells.Count > 0) lines.Add((0, string.Join(" – ", cells)));
+                    // "01 | Status" (genummerde agendatabel) wordt "01 Status"
+                    if (cells.Count > 0)
+                        lines.Add((0, cells.Count >= 2 && Regex.IsMatch(cells[0], @"^\d{1,2}[.)]?$")
+                            ? cells[0] + " " + string.Join(" – ", cells.Skip(1)) : string.Join(" – ", cells)));
                 }
             }
             slides.Add(new Slide(title.Trim(), lines));
@@ -154,36 +192,76 @@ public static class DocxIO
     static readonly Regex AgendaTitle = new(@"^(agenda|dagorde|agendapunten|programma|overzicht)\b", RegexOptions.IgnoreCase);
 
     /// <summary>
-    /// PowerPoint als agenda: heeft een dia de titel Agenda (of Dagorde, Programma, ...) met minstens twee hoofdpunten,
-    /// dan zijn die de agendapunten; anders is elke dia met een titel een agendapunt (de titeldia niet). De tekst is zo
-    /// opgebouwd dat <see cref="Parse.Agenda"/> precies die punten vindt ("## " of "- "), en de rest van de dia's als
-    /// achtergrond voor het verslag meekomt ("Dia n:" en "•", die Parse.Agenda overslaat).
+    /// PowerPoint als agenda. Bovenaan de agendapunten ("- punt", "  - subpunt"), daaronder de inhoud van de dia's als
+    /// achtergrond voor het verslag ("Dia n: titel" en "&gt; tekst", die <see cref="Parse.AgendaItems"/> overslaat).
+    /// <list type="bullet">
+    /// <item>Heeft een dia de titel Agenda (of Dagorde, Programma, ...) met minstens twee hoofdpunten, dan zijn die de
+    /// agendapunten en de punten op een lager niveau de subpunten. Zijn het weinig punten zonder subpunten (zoals
+    /// "Status, Beslissingen, Varia"), dan worden dia's met een titel "Status: werkgroep" subpunten van Status.</item>
+    /// <item>Anders is elke diatitel een agendapunt (titeldia en herhaalde titels niet), en een titel "Punt: onderdeel"
+    /// direct na dat punt een subpunt.</item>
+    /// </list>
     /// </summary>
     public static string ReadPresentation(string path)
     {
         var slides = ReadSlides(path);
         var agenda = slides.FindIndex(s => AgendaTitle.IsMatch(s.Title) && s.Lines.Count(l => l.Level == 0) >= 2);
-        var outl = new List<string>();
+        var items = new List<(string Text, List<string> Subs)>();
+        if (agenda >= 0)
+        {
+            foreach (var (lvl, t) in slides[agenda].Lines)
+                if (lvl == 0) items.Add((StripNumber(t), new()));
+                else if (items.Count > 0) items[^1].Subs.Add(StripNumber(t));
+            if (items.Count <= 5 && items.All(x => x.Subs.Count == 0))
+                foreach (var (text, subs) in items)
+                {
+                    var found = new List<string>();
+                    for (int i = agenda + 1; i < slides.Count; i++)
+                        if (SubOf(slides[i].Title, Key(text)) is string sub && !found.Contains(sub)) found.Add(sub);
+                    if (found.Count >= 2) subs.AddRange(found);
+                }
+        }
+        else
+            for (int i = 0; i < slides.Count; i++)
+            {
+                var s = slides[i];
+                if (s.Title == "" || i == 0 && slides.Count > 1 && s.Lines.Count(l => l.Level == 0) <= 2) continue;   // titeldia
+                if (items.Count > 0 && SubOf(s.Title, Key(items[^1].Text)) is string sub)
+                {
+                    if (!items[^1].Subs.Contains(sub)) items[^1].Subs.Add(sub);
+                }
+                else if (!items.Any(x => Key(x.Text) == Key(s.Title))) items.Add((s.Title, new()));
+            }
+        var outl = new List<string> { "Agendapunten:" };
+        foreach (var (text, subs) in items)
+        {
+            outl.Add("- " + text);
+            foreach (var u in subs) outl.Add("  - " + u);
+        }
+        outl.Add("");
         for (int i = 0; i < slides.Count; i++)
         {
             var s = slides[i];
-            if (i == agenda)
-            {
-                outl.Add($"Dia {i + 1}: {s.Title}");
-                foreach (var (lvl, t) in s.Lines)
-                    outl.Add(lvl == 0 ? "- " + StripNumber(t) : new string(' ', 2 * lvl) + "• " + t);
-            }
-            else
-            {
-                // titeldia (eerste dia, zonder hoofdpunten) en, met een agendadia, alle andere titels: geen agendapunt
-                var isItem = agenda < 0 && s.Title != "" && !(i == 0 && slides.Count > 1 && s.Lines.Count(l => l.Level == 0) <= 2);
-                if (isItem) outl.Add("## " + s.Title);
-                else outl.Add($"Dia {i + 1}" + (s.Title != "" ? ": " + s.Title : ""));
-                foreach (var (lvl, t) in s.Lines) outl.Add(new string(' ', 2 * lvl) + "• " + t);
-            }
+            outl.Add($"Dia {i + 1}" + (s.Title != "" ? ": " + s.Title : ""));
+            foreach (var (lvl, t) in s.Lines) outl.Add("> " + new string(' ', 2 * lvl) + t);
             outl.Add("");
         }
         return Regex.Replace(string.Join("\n", outl), @"\n{3,}", "\n\n").Trim();
+    }
+
+    static readonly Regex TrailingDate = new(@"\s*\(?\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\)?\s*$");
+
+    /// <summary>Vergelijkingssleutel: zonder nummer vooraan, datum achteraan, hoofdletters en leestekens.</summary>
+    static string Key(string t) =>
+        Regex.Replace(TrailingDate.Replace(Regex.Replace(t.Trim(), @"^\d{1,2}[.)]?\s+", ""), ""), @"[\s:–\-]+$", "").Trim().ToLowerInvariant();
+
+    /// <summary>"Status: communicatie 04/12/2026" is onder punt "status" het subpunt "communicatie".</summary>
+    static string? SubOf(string title, string key)
+    {
+        var m = Regex.Match(title, @"^(.+?)\s*(?::|\s[–-]\s)\s*(.+)$");
+        if (!m.Success || key == "" || Key(m.Groups[1].Value) != key) return null;
+        var sub = TrailingDate.Replace(m.Groups[2].Value, "").Trim();
+        return sub == "" ? null : sub;
     }
 
     // "1. Opening" en "1) Opening" blijven herkenbaar als genummerd punt; een opsommingsteken valt weg
