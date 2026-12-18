@@ -1641,34 +1641,54 @@ public sealed partial class MainWindow : Window
         var f = await picker.PickSingleFileAsync();
         if (f is null) return;
         if (!await LeaveMeeting()) return;
-        _meeting = null;
-        NewMeetingObj(TitleBox.Text.Trim() != "" ? TitleBox.Text : Path.GetFileNameWithoutExtension(f.Path));
-        _stopped = true;
-        UpdateButtons();
+        // eerst het hele bestand lezen: een bestand dat niet te lezen is, laat zo geen lege of halve vergadering achter
         SetStatus("Audiobestand inlezen…");
-        var (m, ch, kind, path) = (_meeting!, _chunker!, OutputKind, f.Path);
-        try
-        {
-            await Task.Run(() =>
-            {
-                // per seconde doorgeven: ook een opname van uren staat nooit helemaal in het geheugen
-                // bij het inlezen niet alles in het geheugen opsparen als de map van de vergadering niet beschrijfbaar is
-                void StopIfUnsaved()
-                {
-                    if (m.UnsavedCount > 0)
-                        throw new InvalidOperationException("De audio kan niet in de map van de vergadering bewaard worden " +
-                                                            "(schijf vol of map onbereikbaar). Het inlezen is gestopt.");
-                }
-                Util.StreamAudioFile(path, b => { ch.Push(b); StopIfUnsaved(); });
-                ch.Flush();
-                StopIfUnsaved();
-            });
-            m.Finalize(kind);
-        }
+        var path = f.Path;
+        string pcm;
+        try { pcm = await Task.Run(() => Util.DecodeAudioFile(path)); }
         catch (Exception ex)
         {
-            await Info("Notulist", "Kon het bestand niet verwerken:\n" + ex.Message);
+            SetStatus("⚠ Audiobestand niet ingelezen");
+            await Info("Notulist", "Kon het bestand niet lezen:\n" + ex.Message);
+            return;
         }
+        try
+        {
+            _meeting = null;
+            NewMeetingObj(TitleBox.Text.Trim() != "" ? TitleBox.Text : Path.GetFileNameWithoutExtension(path));
+            _stopped = true;
+            UpdateButtons();
+            var (m, ch, kind) = (_meeting!, _chunker!, OutputKind);
+            try
+            {
+                await Task.Run(() =>
+                {
+                    // bij het inlezen niet alles in het geheugen opsparen als de map van de vergadering niet beschrijfbaar is
+                    void StopIfUnsaved()
+                    {
+                        if (m.UnsavedCount > 0)
+                            throw new InvalidOperationException("De audio kan niet in de map van de vergadering bewaard worden " +
+                                                                "(schijf vol of map onbereikbaar). Het inlezen is gestopt.");
+                    }
+                    // per seconde doorgeven: ook een opname van uren staat nooit helemaal in het geheugen
+                    Util.StreamPcmFile(pcm, b => { ch.Push(b); StopIfUnsaved(); });
+                    ch.Flush();
+                    StopIfUnsaved();
+                });
+                m.Finalize(kind);
+            }
+            catch (Exception ex)
+            {
+                // halverwege mislukt (schijf vol): wat er is, blijft bewaard; de vergadering blijft open, zodat audio die nog
+                // in het geheugen staat bij het verlaten veiliggesteld wordt (LeaveMeeting)
+                try { m.MarkStopped(); } catch (Exception e2) { Log.Write("inlezen: status bewaren: " + e2.Message); }
+                Log.Write("inlezen mislukt: " + ex.Message);
+                SetStatus("⚠ Audiobestand maar gedeeltelijk ingelezen");
+                await Info("Notulist", "Het bestand kon maar gedeeltelijk ingelezen worden:\n" + ex.Message +
+                                       "\n\nWat al ingelezen was, blijft bewaard in deze vergadering. Maak ruimte vrij en lees het bestand opnieuw in.");
+            }
+        }
+        finally { try { File.Delete(pcm); } catch { } }
     }
 
     // ------------------------------------------------------------------ na afloop

@@ -975,7 +975,7 @@ public class Meeting
         }
         if (text.Trim() == "") throw new AiException($"{label}: de AI gaf een leeg antwoord; er is niets bewaard. Probeer opnieuw.");
         if (text.Contains(Claude.Truncated.Trim())) Warn($"{label} afgekapt (maximale lengte bereikt).");
-        Writers[kind] = writerLabel;
+        lock (_infoLock) Writers[kind] = writerLabel;   // SaveInfo leest Writers onder dezelfde vergrendeling
         text = Regex.Replace(text.Trim(), @"^(oké|ok|hier is|zeker)[^\n]*\n+", "", RegexOptions.IgnoreCase);
         text = Util.ApplyGlossary(text, Glossary);
         // een onvolledige transcriptie staat altijd zichtbaar bovenaan het document, ook als de AI het niet vermeldt
@@ -1140,7 +1140,7 @@ public class Meeting
             var tags = Path.ChangeExtension(wav, ".kanaal.txt");
             if (File.Exists(tags)) c.Tags = File.ReadAllText(tags).Trim();
             if (c.Status == "bezig") c.Status = "wachtrij";
-            if (!resume && hasFinal && c.Status is "wachtrij" or "bezig") { c.Status = "klaar"; c.Error = null; }  // de eindtranscriptie heeft ze
+            if (!resume && hasFinal && !c.Silent && c.Status is "wachtrij" or "bezig" or "fout") { c.Status = "klaar"; c.Error = null; }  // de eindtranscriptie heeft ze
             else if (!resume && c.Status == "wachtrij") c.Status = "fout";
             if (c.Status == "fout" && c.Error is null) c.Error = "niet verwerkt";
             m._chunks[seq] = c;

@@ -254,6 +254,17 @@ public static partial class Util
     /// </summary>
     public static void StreamAudioFile(string path, Action<byte[]> sink)
     {
+        var tmp = DecodeAudioFile(path);
+        try { StreamPcmFile(tmp, sink); }
+        finally { try { File.Delete(tmp); } catch { } }
+    }
+
+    /// <summary>
+    /// Het hele bestand omzetten naar een tijdelijk bestand met 16 kHz mono PCM (zie <see cref="StreamAudioFile"/>).
+    /// Gooit bij een bestand dat niet te lezen is; de aanroeper verwijdert het tijdelijke bestand.
+    /// </summary>
+    public static string DecodeAudioFile(string path)
+    {
         CleanImportTemp();
         var tmp = Path.Combine(Path.GetTempPath(), $"notulist-import-{Guid.NewGuid():N}.pcm");
         try
@@ -275,17 +286,27 @@ public static partial class Util
                 if (!TryDecode(tmp, w => StreamWithFfmpeg(ff, path, w), ref ffError))
                     throw new InvalidOperationException(ffError);
             }
-            using var f = File.OpenRead(tmp);
-            var buf = new byte[SR * 2];
-            int fill, n;
-            do
-            {
-                fill = 0;
-                while (fill < buf.Length && (n = f.Read(buf, fill, buf.Length - fill)) > 0) fill += n;
-                if (fill > 1) sink(buf[..(fill / 2 * 2)]);
-            } while (fill == buf.Length);
+            return tmp;
         }
-        finally { try { File.Delete(tmp); } catch { } }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>Een PCM-bestand per seconde aan <paramref name="sink"/> geven.</summary>
+    public static void StreamPcmFile(string pcmPath, Action<byte[]> sink)
+    {
+        using var f = File.OpenRead(pcmPath);
+        var buf = new byte[SR * 2];
+        int fill, n;
+        do
+        {
+            fill = 0;
+            while (fill < buf.Length && (n = f.Read(buf, fill, buf.Length - fill)) > 0) fill += n;
+            if (fill > 1) sink(buf[..(fill / 2 * 2)]);
+        } while (fill == buf.Length);
     }
 
     /// <summary>Eén manier van inlezen naar het tijdelijke bestand; false (met de fout) als ze niet lukt of niets geeft.</summary>
