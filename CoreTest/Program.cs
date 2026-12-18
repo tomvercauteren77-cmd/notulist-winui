@@ -146,9 +146,18 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
         ("Agenda\n  - Opening\n  - Budget\n  - Varia", "Opening | Budget | Varia", "allemaal even ver ingesprongen = hoofdpunten"),
         ("Agenda\n1.1 Opening\n1.2 Budget\n1.3 Varia", "1.1 Opening | 1.2 Budget | 1.3 Varia", "1.1 zonder punt 1 = hoofdpunt"),
         ("## Agenda\n### Opening\n### Budget\n### Varia", "Opening | Budget | Varia", "kop Agenda is de titel, ### eronder hoofdpunten"),
-        ("Agenda\n1. Opening\n2. Budget\n\nAanwezig:\n• Alice\n• Bob\n\n3. Varia", "1. Opening | 2. Budget | Alice | Bob | 3. Varia", "gewone tekst beëindigt de lijst"),
         ("Agendapunten:\n\nDia 1\n> tekst\n\nDia 2\n> tekst", "", "presentatie zonder titels geeft geen punten Dia 1, Dia 2"),
         ("## 1 Opening\n## 2 Budget\n### 2.1 Investeringen\n## 3 Varia", "1 Opening | 2 Budget | > 2.1 Investeringen | 3 Varia", "koppen met nummers"),
+        // tweede codereview: per lijst, en alleen na de regel Agenda
+        ("Agenda\n1. Opening\n2. Budget\n\n• Praktisch\n• Bijlage\n3. Varia", "1. Opening | 2. Budget | Praktisch | Bijlage | 3. Varia", "lege regel beëindigt de lijst"),
+        ("Inleiding\n- geen agendapunt\n\nAgenda\n  - Opening\n  - Budget\n  - Varia", "Opening | Budget | Varia", "lijstje boven de regel Agenda telt niet"),
+        ("## Notities\nInleiding\n\n## Agenda\n### Opening\n### Budget\n### Varia", "Opening | Budget | Varia", "kop boven de agenda bepaalt het kopniveau niet"),
+        ("Inleiding\n1. Intro\n\nAgenda\n1.1 Opening\n1.2 Budget\n1.3 Varia", "1.1 Opening | 1.2 Budget | 1.3 Varia", "punt 1 boven de agenda maakt 1.1 geen subpunt"),
+        ("Agenda\n1. Opening\n2. Budget\n1.1 Opvolging opening\n3. Varia", "1. Opening | 2. Budget | 1.1 Opvolging opening | 3. Varia", "1.1 na punt 2 is geen subpunt van 2"),
+        ("Agenda\n• Project\n  ◦ Status\n  ◦ Opvolging\n• Varia", "Project | > Status | > Opvolging | Varia", "ingesprongen opsommingsteken is een subpunt"),
+        ("Agenda\n1. Opening\n2. Budget\n\nAanwezig:\n• Alice\n• Bob\n\n3. Varia", "1. Opening | 2. Budget | 3. Varia", "namen na Aanwezig: zijn geen agendapunten"),
+        ("Agenda stuurgroep\n| 01 | Status |\n| 02 | Beslissingen |\n| 03 | Varia |", "01 Status | 02 Beslissingen | 03 Varia", "Word-agendatabel met nummers"),
+        ("Teamoverleg\n1. Opening\n2. Budget 2027\n3. Varia", "1. Opening | 2. Budget 2027 | 3. Varia", "zonder regel Agenda"),
     })
     {
         var got = Tree(Parse.AgendaItems(txt));
@@ -159,6 +168,8 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
         ("genummerde-titels.pptx", "01 Status | 02 Status | 03 Varia"),
         ("zonder-titels.pptx", ""),
         ("lijst-onderbroken.docx", "Opening | Budget | Praktisch | Bijlage"),                            // opsomming na een lege regel
+        ("agenda-datumvak.pptx", "Status | > communicatie | Beslissingen | Varia"),   // datumvak naast punten op niveau 2; één dia in de sectie
+        ("genummerde-secties.pptx", "01 Status | 02 Status: werkgroep B | 03 Varia"), // ander nummer = geen subpunt
     })
     {
         var got = Tree(Parse.AgendaItems(DocxIO.ReadDocument(Path.Combine(fx, f))));

@@ -176,7 +176,12 @@ public static class DocxIO
                         .Select(p => ((int?)p.Element(A + "pPr")?.Attribute("lvl") ?? 0, SlidePara(p)))
                         .Where(x => x.Item2 != "").ToList();
                     if (ph is "title" or "ctrTitle" && title == "") title = string.Join(" ", paras.Select(x => x.Item2));
-                    else if (ph is not ("sldNum" or "dt" or "ftr" or "hdr")) lines.AddRange(paras);
+                    else if (ph is not ("sldNum" or "dt" or "ftr" or "hdr") && paras.Count > 0)
+                    {
+                        // niveaus per tekstvak: het laagste niveau in het vak is 0 (sommige sjablonen beginnen op niveau 1)
+                        var min = paras.Min(x => x.Item1);
+                        lines.AddRange(paras.Select(x => (x.Item1 - min, x.Item2)));
+                    }
                 }
                 else if (el.Name == A + "tr")
                 {
@@ -221,36 +226,43 @@ public static class DocxIO
     public static string ReadPresentation(string path)
     {
         var slides = ReadSlides(path);
-        // niveaus op een agendadia relatief aan het laagste niveau (sommige sjablonen zetten alles op niveau 1)
-        static List<(int Level, string Text)> Rel(Slide s)
-        {
-            var min = s.Lines.Count > 0 ? s.Lines.Min(l => l.Level) : 0;
-            return s.Lines.Select(l => (l.Level - min, l.Text)).ToList();
-        }
-        var agenda = slides.FindIndex(s => AgendaTitle.IsMatch(s.Title) && Rel(s).Count(l => l.Level == 0) >= 2);
+        // agendadia: de lijnen zonder losse datum (een datumvak naast de punten is geen agendapunt)
+        static List<(int Level, string Text)> AgendaLines(Slide s) =>
+            s.Lines.Where(l => !Regex.IsMatch(l.Text, @"^\(?\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\)?$")).ToList();
+        var agenda = slides.FindIndex(s => AgendaTitle.IsMatch(s.Title) && AgendaLines(s).Count(l => l.Level == 0) >= 2);
         var items = new List<(string Text, List<string> Subs)>();
         if (agenda >= 0)
         {
-            foreach (var (lvl, t) in Rel(slides[agenda]))
+            foreach (var (lvl, t) in AgendaLines(slides[agenda]))
                 if (lvl == 0) items.Add((StripNumber(t), new()));
                 else if (items.Count > 0) items[^1].Subs.Add(StripNumber(t));
             if (items.Count <= 5 && items.All(x => x.Subs.Count == 0))
             {
                 // de dia's na de agenda in volgorde: een dia "02 Beslissingen" begint de sectie van dat punt;
-                // "Status: werkgroep" telt alleen in de sectie Status (of zolang er nog geen sectie begonnen is)
-                var keys = items.Select(x => Key(x.Text)).ToList();
+                // "Status: werkgroep" telt alleen in de sectie Status (of zolang er nog geen sectie begonnen is).
+                // Binnen een begonnen sectie volstaat één zo'n dia, anders zijn er minstens twee nodig.
                 var found = items.Select(_ => new List<string>()).ToList();
+                var inSection = new bool[items.Count];
                 int? section = null;
                 for (int i = agenda + 1; i < slides.Count; i++)
                 {
-                    var tk = Key(slides[i].Title);
-                    if (keys.IndexOf(tk) is int ix and >= 0) { section = ix; continue; }
+                    var title = slides[i].Title;
+                    var ix = items.FindIndex(x => SameTitle(x.Text, title));
+                    if (ix < 0)
+                    {
+                        var byKey = Enumerable.Range(0, items.Count).Where(k => Key(items[k].Text) == Key(title) && SameNumber(items[k].Text, title)).ToList();
+                        if (byKey.Count == 1) ix = byKey[0];
+                    }
+                    if (ix >= 0) { section = ix; continue; }
                     for (int k = 0; k < items.Count; k++)
-                        if ((section is null || section == k) && SubOf(slides[i].Title, keys[k]) is string sub && !found[k].Contains(sub))
+                        if ((section is null || section == k) && SubOf(title, items[k].Text) is string sub && !found[k].Contains(sub))
+                        {
                             found[k].Add(sub);
+                            if (section == k) inSection[k] = true;
+                        }
                 }
                 for (int k = 0; k < items.Count; k++)
-                    if (found[k].Count >= 2) items[k].Subs.AddRange(found[k]);
+                    if (found[k].Count >= 2 || inSection[k]) items[k].Subs.AddRange(found[k]);
             }
         }
         else
@@ -258,7 +270,7 @@ public static class DocxIO
             {
                 var s = slides[i];
                 if (s.Title == "" || i == 0 && slides.Count > 1 && s.Lines.Count(l => l.Level == 0) <= 2) continue;   // titeldia
-                if (items.Count > 0 && SubOf(s.Title, Key(items[^1].Text)) is string sub)
+                if (items.Count > 0 && SubOf(s.Title, items[^1].Text) is string sub)
                 {
                     if (!items[^1].Subs.Contains(sub)) items[^1].Subs.Add(sub);
                 }
@@ -289,13 +301,22 @@ public static class DocxIO
     static string Key(string t) =>
         Regex.Replace(TrailingDate.Replace(Regex.Replace(t.Trim(), @"^\d{1,2}[.)]?\s+", ""), ""), @"[\s:–\-]+$", "").Trim().ToLowerInvariant();
 
-    /// <summary>"Status: communicatie 04/12/2026" is onder punt "status" het subpunt "communicatie".</summary>
-    static string? SubOf(string title, string key)
+    /// <summary>"Status: communicatie 04/12/2026" is onder punt "01 Status" het subpunt "communicatie";
+    /// "02 Status: ..." niet (ander nummer).</summary>
+    static string? SubOf(string title, string parent)
     {
         var m = Regex.Match(title, @"^(.+?)\s*(?::|\s[–-]\s)\s*(.+)$");
-        if (!m.Success || key == "" || Key(m.Groups[1].Value) != key) return null;
+        var key = Key(parent);
+        if (!m.Success || key == "" || Key(m.Groups[1].Value) != key || !SameNumber(parent, m.Groups[1].Value)) return null;
         var sub = Regex.Replace(TrailingDate.Replace(m.Groups[2].Value, ""), @"[\s:–\-]+$", "").Trim();   // "werkgroep A - 04/12/2026"
         return sub == "" ? null : sub;
+    }
+
+    /// <summary>Geen of hetzelfde nummer vooraan ("01 Status" en "Status" ja, "01 Status" en "02 Status" nee).</summary>
+    static bool SameNumber(string a, string b)
+    {
+        static int? N(string t) => Regex.Match(t.Trim(), @"^(\d{1,2})[.)]?\s") is { Success: true } m ? int.Parse(m.Groups[1].Value) : null;
+        return N(a) is not int x || N(b) is not int y || x == y;
     }
 
     /// <summary>Zelfde diatitel: zonder datum en hoofdletters, maar met het nummer vooraan.</summary>

@@ -322,65 +322,14 @@ public static class Parse
     /// </summary>
     public static List<AgendaItem> AgendaItems(string text)
     {
-        var found = new List<(int Level, string Text)>();
-        var lines = text.Replace("\r", "").Split('\n').Select(l => l.Replace("\t", "    ")).Where(l => l.Trim() != "").ToList();
-        static int Indent(string s) => s.Length - s.TrimStart().Length;
-        // Niveaus zijn relatief: de kleinste inspringing van de "- punten" en het kleinste aantal # van de koppen is het
-        // hoofdniveau. Een kop "Agenda" (of Dagorde, ...) is de titel boven de punten, geen agendapunt.
-        var container = new Regex(@"^(agenda|dagorde|agendapunten|programma)\b", RegexOptions.IgnoreCase);
-        var heads = new Regex(@"^(#{1,4})\s*(\d+(?:\.\d+)*[.)]?\s+.+)$|^(#{2,4})\s+(.+)$");
-        var bulletIndents = lines.Where(l => Regex.IsMatch(l.Trim(), @"^[-*]\s+\S")).Select(Indent).ToList();
-        var baseIndent = bulletIndents.Count > 0 ? bulletIndents.Min() : 0;
-        var headLevels = lines.Select(l => heads.Match(l.Trim())).Where(m => m.Success)
-            .Select(m => m.Groups[1].Success ? (m.Groups[1].Length, m.Groups[2].Value) : (m.Groups[3].Length, m.Groups[4].Value))
-            .Where(h => !container.IsMatch(h.Item2)).Select(h => h.Item1).ToList();
-        var baseHead = headLevels.Count > 0 ? headLevels.Min() : 0;
-        var topNums = new HashSet<string>();     // nummers van de hoofdpunten ("3."), zodat "3.1" een subpunt wordt
-        bool SubNumber(string item) => Regex.Match(item, @"^(\d+)\.\d+") is { Success: true } n && topNums.Contains(n.Groups[1].Value);
-        bool top = false;                        // net een genummerd hoofdpunt of subpunt: een opsommingsteken is een subpunt
-        foreach (var line in lines)
-        {
-            var indent = Indent(line);
-            var l = line.Trim();
-            if (l.StartsWith('>')) continue;
-            int level;
-            string item;
-            Match m;
-            if ((m = heads.Match(l)).Success)
-            {
-                var (hashes, text0) = m.Groups[1].Success ? (m.Groups[1].Length, m.Groups[2].Value) : (m.Groups[3].Length, m.Groups[4].Value);
-                if (container.IsMatch(text0)) { top = false; continue; }
-                item = text0;
-                level = hashes > baseHead || SubNumber(item) ? 1 : 0;
-            }
-            else if ((m = Regex.Match(l, @"^[-*]\s+(.+)$")).Success)
-            {
-                item = m.Groups[1].Value;
-                level = indent >= baseIndent + 2 || SubNumber(item) ? 1 : 0;
-            }
-            else if ((m = Regex.Match(l, @"^(\d+(?:\.\d+)*)[.)]?\s+.+$")).Success)
-            {
-                item = l;
-                level = SubNumber(item) ? 1 : 0;
-            }
-            else if ((m = Regex.Match(l, @"^[•◦▪‣·o]\s+(.+)$")).Success)
-            {
-                item = m.Groups[1].Value;
-                level = top ? 1 : 0;
-            }
-            else { top = false; continue; }     // gewone tekst (bv. "Aanwezig:") beëindigt de lijst
-            item = Regex.Replace(item, "[*_`]", "").Trim();
-            if (item == "" || Regex.IsMatch(item, @"^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$")) continue;
-            var bullet = Regex.IsMatch(l, @"^[•◦▪‣·o]\s");
-            if (level == 0 && !bullet)
-            {
-                top = true;
-                if (Regex.Match(item, @"^(\d+)[.)]?\s") is { Success: true } tn) topNums.Add(tn.Groups[1].Value);
-            }
-            found.Add((level, item));
-        }
+        var all = text.Replace("\r", "").Split('\n').Select(l => l.Replace("\t", "    ")).ToList();
+        // Staat er een regel "Agenda" (of Dagorde, Agendapunten, Programma; ook als kop), dan begint de agenda daarna;
+        // wat erboven staat (inleiding, vorige lijstjes) telt niet, tenzij er na die regel niets gevonden wordt.
+        var start = all.FindIndex(IsAgendaContainer);
+        var found = start >= 0 ? ScanAgenda(all.Skip(start + 1).ToList()) : new();
+        if (found.Count == 0) found = ScanAgenda(all);
         if (found.Count == 0)
-            found = lines.Skip(1).Select(l => l.Trim())
+            found = all.Select(l => l.Trim()).Where(l => l != "").Skip(1)
                 .Where(l => !l.StartsWith('>') && !Regex.IsMatch(l, @"^(Dia \d+\b|Agendapunten:)")   // achtergrond van een presentatie
                             && !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120)
                 .Select(l => (0, l)).ToList();
@@ -392,6 +341,93 @@ public static class Parse
             else items.Add(new AgendaItem(t, 1, parent));
         }
         return items;
+    }
+
+    static readonly Regex AgendaWord = new(@"^(agenda|dagorde|agendapunten|programma)\b", RegexOptions.IgnoreCase);
+    static readonly Regex AgendaHead = new(@"^(#{1,4})\s*(\d+(?:\.\d+)*[.)]?\s+.+)$|^(#{2,4})\s+(.+)$");
+
+    /// <summary>Titelregel boven de agendapunten: "Agenda", "## Dagorde", "Agendapunten:" (geen opsomming of nummer).</summary>
+    static bool IsAgendaContainer(string line)
+    {
+        var t = Regex.Replace(line.Trim(), @"^#{1,4}\s*", "");
+        return t.Length <= 80 && AgendaWord.IsMatch(t) && !Regex.IsMatch(line.Trim(), @"^([-*•◦▪‣·]|\d)");
+    }
+
+    /// <summary>
+    /// Punten en subpunten in een stuk tekst. Alles gebeurt per lijst: een lege regel, gewone tekst of een kop begint een
+    /// nieuwe lijst. Hoofdniveau = de inspringing van de eerste regel van de lijst en het kleinste aantal # van de koppen.
+    /// "3.1" is een subpunt als het huidige hoofdpunt nummer 3 heeft. Na "Aanwezig:" e.d. volgt een namenlijst, geen agenda.
+    /// </summary>
+    static List<(int Level, string Text)> ScanAgenda(List<string> lines)
+    {
+        static int Indent(string s) => s.Length - s.TrimStart().Length;
+        static (int Hashes, string Text) Head(Match m) =>
+            m.Groups[1].Success ? (m.Groups[1].Length, m.Groups[2].Value) : (m.Groups[3].Length, m.Groups[4].Value);
+        var found = new List<(int Level, string Text)>();
+        var headLevels = lines.Select(l => AgendaHead.Match(l.Trim())).Where(m => m.Success).Select(Head)
+            .Where(h => !AgendaWord.IsMatch(h.Text)).Select(h => h.Hashes).ToList();
+        var baseHead = headLevels.Count > 0 ? headLevels.Min() : 0;
+        int? blockBase = null;     // inspringing van de eerste regel van de huidige lijst
+        string? curNum = null;     // nummer van het huidige hoofdpunt ("3" bij "3. Project")
+        bool top = false;          // net een hoofdpunt dat geen opsommingsteken is: een opsommingsteken is dan een subpunt
+        bool names = false;        // lijst na "Aanwezig:" e.d.
+        bool SubNumber(string item) => Regex.Match(item, @"^(\d+)\.\d+") is { Success: true } n && curNum == n.Groups[1].Value;
+        foreach (var line in lines)
+        {
+            var l = line.Trim();
+            if (l == "") { top = false; blockBase = null; names = false; continue; }
+            if (l.StartsWith('>')) continue;
+            var indent = Indent(line);
+            if (IsAgendaContainer(line)) { top = false; blockBase = null; curNum = null; names = false; continue; }
+            int level;
+            string item;
+            bool glyph = false;
+            Match m;
+            if ((m = AgendaHead.Match(l)).Success)
+            {
+                (var hashes, item) = Head(m);
+                level = hashes > baseHead || SubNumber(item) ? 1 : 0;
+                blockBase = null; names = false;
+            }
+            else if ((m = Regex.Match(l, @"^\|\s*(\d{1,2})[.)]?\s*\|(.+)\|$")).Success)   // Word-tabel "| 01 | Status |"
+            {
+                var rest = string.Join(" – ", m.Groups[2].Value.Split('|').Select(c => c.Trim()).Where(c => c != ""));
+                if (rest == "") continue;
+                item = m.Groups[1].Value + " " + rest;
+                level = 0; blockBase = null; names = false;
+            }
+            else if ((m = Regex.Match(l, @"^(\d+(?:\.\d+)*)[.)]?\s+.+$")).Success)
+            {
+                item = l;
+                blockBase ??= indent;
+                level = indent >= blockBase + 2 || SubNumber(item) ? 1 : 0;
+                names = false;
+            }
+            else if ((m = Regex.Match(l, @"^(?:[-*]|([•◦▪‣·o]))\s+(.+)$")).Success)
+            {
+                if (names) continue;
+                glyph = m.Groups[1].Success;
+                item = m.Groups[2].Value;
+                blockBase ??= indent;
+                level = indent >= blockBase + 2 || (glyph ? top : SubNumber(item)) ? 1 : 0;
+            }
+            else
+            {
+                // gewone tekst beëindigt de lijst; na "Aanwezig:" e.d. volgen namen
+                top = false; blockBase = null;
+                names = Regex.IsMatch(l, @"^(aanwezig|afwezig|verontschuldigd|deelnemers|genodigden|bijlagen?)\b", RegexOptions.IgnoreCase);
+                continue;
+            }
+            item = Regex.Replace(item, "[*_`]", "").Trim();
+            if (item == "" || Regex.IsMatch(item, @"^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$")) continue;
+            if (level == 0)
+            {
+                curNum = Regex.Match(item, @"^(\d+)(?:[.)]?\s|[.)]$)") is { Success: true } tn ? tn.Groups[1].Value : null;
+                top = !glyph;
+            }
+            found.Add((level, item));
+        }
+        return found;
     }
 }
 

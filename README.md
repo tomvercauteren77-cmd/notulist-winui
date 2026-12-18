@@ -34,6 +34,10 @@ aanwezig heft het ook op.
   "01 Status" en "02 Status" apart. Word: lijst na een lege regel of tabel, lijstoverschrijvingen, beschadigde
   lijstopmaak, tabellen in tabellen.
 - Notities: hetzelfde subpunt onder een ander hoofdpunt krijgt een eigen kopje.
+- Tweede review: de agenda begint na een regel "Agenda" (wat erboven staat telt niet); lijsten worden per blok gelezen;
+  "1.1" is alleen een subpunt van punt 1; namen na "Aanwezig:" zijn geen agendapunten; Word-agendatabel "01 | Status";
+  PowerPoint: datumvak op de agendadia, niveaus per tekstvak, één dia "Status: ..." in de sectie volstaat,
+  "02 Status: ..." is geen subpunt van "01 Status".
 
 ## Nieuw in 2.13.0: agenda met subpunten
 
