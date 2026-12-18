@@ -14,7 +14,7 @@ function Find-Id($root, $id) { for ($i = 0; $i -lt 10; $i++) { $e = All $root | 
 function Find-Like($root, $pat) { All $root | Where-Object { $_.Current.Name -like $pat } | Select-Object -First 1 }
 function Find-Btn($root, $pat) { All $root | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -like $pat } | Select-Object -First 1 }
 function Click($el) { if (-not $el) { throw "element niet gevonden" }; $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-function Shot($n) { & "$PSScriptRoot\print_window.ps1" $p.Id "$Shots\$n.png" | Out-Null }
+function Shot($n) { if (Test-Path "$PSScriptRoot\print_window.ps1") { & "$PSScriptRoot\print_window.ps1" $p.Id "$Shots\$n.png" | Out-Null } }
 function Status { (Find-Id $w 'StatusText').Current.Name }
 $p = Start-Process $Exe -PassThru
 $A = [System.Windows.Automation.AutomationElement]; $C = [System.Windows.Automation.TreeScope]
