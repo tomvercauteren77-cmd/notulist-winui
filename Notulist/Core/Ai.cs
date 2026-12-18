@@ -306,7 +306,8 @@ public static class Gemini
             }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
             {
-                last = "Netwerkfout of time-out: " + e.Message;
+                // een verlopen time-out heet in .NET "The operation was canceled": zeg dat het een time-out was
+                last = "Netwerkfout of time-out: " + (e is TaskCanceledException ? $"time-out na {timeoutSec} s" : e.Message);
                 transient = true;
                 if (!retry) throw new AiException(last, true);
                 Log.Write($"{model}: {Trunc(last, 100)} - nieuwe poging");

@@ -825,6 +825,7 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     Check(ao.DocumentText("samenvatting").Contains("onvolledige transcriptie"), "Samenvatting meldt bovenaan dat de transcriptie onvolledig was");
     ao.Close();
     Config.Set("final_group_seconds", Config.Default("final_group_seconds")!);
+
     string? se = null;
     Gemini.FakeResponse = (_, _) => ("", "PROHIBITED_CONTENT");
     try { await Gemini.Generate("m", new JsonArray(Gemini.Text("x"))); } catch (AiException e) { se = e.Message; }
@@ -1773,6 +1774,30 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     Config.Set("live_model", Config.Default("live_model")!);
     Config.Set("final_model", Config.Default("final_model")!);
     Config.Set("final_group_seconds", Config.Default("final_group_seconds")!);
+
+    // praktijklog 18/12: Gemini traag (40-90 s per stuk), live liep steeds verder achter
+    Config.Set("live_model", "live-achter");
+    Config.Set("live_workers", 1);
+    Config.Set("live_max_lag", 1);
+    Gemini.FakeResponse = (model, _) => { if (model == "live-achter") Thread.Sleep(1500); return ("An: tekst.", "STOP"); };
+    var bm = new Meeting("Live achter", "An", "", null, false);
+    for (int i = 0; i < 6; i++) bm.AddChunk(i, i * 6, Talk(6), false, null, 6.0);
+    for (int i = 0; i < 200 && bm.Snapshot().Chunks.Any(c => c.Status != "klaar"); i++) await Task.Delay(100);
+    var order = File.ReadAllLines(Log.FilePath).Select(l => System.Text.RegularExpressions.Regex.Match(l, @"live #(\d+) \(.*live-achter\)"))
+        .Where(x => x.Success).Select(x => int.Parse(x.Groups[1].Value)).ToList();
+    Check(order.Count == 6 && order[0] == 0 && order[1] == 5 && bm.Snapshot().Chunks.All(c => c.Status == "klaar"),
+          "Live achter: eerst het nieuwste stuk, de oudere daarna (volgorde " + string.Join(",", order) + ")");
+    bm.Close();
+    Gemini.FakeResponse = null;
+    foreach (var k in new[] { "live_model", "live_workers", "live_max_lag" }) Config.Set(k, Config.Default(k)!);
+    Check(Meeting.NextLiveTimeout(45, 70, false) == 105 && Meeting.NextLiveTimeout(105, 10, false) == 94.5 &&
+          Meeting.NextLiveTimeout(45, 10, false) == 45 && Meeting.NextLiveTimeout(45, null, true) == 58.5 &&
+          Meeting.NextLiveTimeout(110, null, true) == 120 && Meeting.NextLiveTimeout(45, 200, false) == 120,
+          "Live-time-out: langer na een traag antwoord of een time-out, zakt daarna terug, tussen 45 en 120 s");
+    Check(AiException.Cause(new AiException("Netwerkfout of time-out: time-out na 45 s", true)) == "time-out",
+          "Oorzaak: een verlopen live-aanvraag heet time-out, niet geen verbinding");
+    Check(!Util.MicSilenceWarns(true, 3) && Util.MicSilenceWarns(true, 30) && Util.MicSilenceWarns(false, 0),
+          "Microfoonwaarschuwing: niet terwijl de anderen online praten, wel als iedereen zwijgt of zonder online vergadering");
     Config.Set("final_workers", Config.Default("final_workers")!);
 
     // PT02: oorzaak van een tijdelijke fout

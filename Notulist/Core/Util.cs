@@ -509,6 +509,14 @@ public static partial class Util
         return string.Join('\n', outl).Trim();
     }
 
+    /// <summary>
+    /// Mag Notulist waarschuwen dat de microfoon geen signaal geeft? Niet tijdens een online vergadering terwijl de anderen
+    /// praten (computergeluid): een speakerphone met echo-onderdrukking geeft dan echte digitale stilte, en
+    /// de mensen in de zaal luisteren gewoon. Praat iemand met een gedempte microfoon, dan zwijgen de anderen meestal:
+    /// dan komt de waarschuwing wel.
+    /// </summary>
+    public static bool MicSilenceWarns(bool online, double systemSilentFor) => !online || systemSilentFor > 10;
+
     /// <summary>Minder dan zoveel seconden aanhoudende klank in een stuk of deel: daar valt (bijna) niets te transcriberen.</summary>
     public const double LittleSpeech = 2.0;
 

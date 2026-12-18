@@ -18,6 +18,7 @@ public class Chunk
     public string? Error;
     public string? Tags;                      // kanaal per 100 ms (m/s/b/-), alleen bij online vergaderingen
     public int Tries;                         // pogingen bij netwerkfouten
+    public DateTime Added;                     // wanneer het stuk binnenkwam (alleen in het geheugen; voor de live-achterstand)
     public Chunk Copy() => (Chunk)MemberwiseClone();
 }
 
@@ -387,7 +388,7 @@ public class Meeting
         var c = new Chunk
         {
             Seq = seq, Start = start, Dur = pcm.Length / 2.0 / Util.SR, Silent = silent,
-            Status = silent ? "stil" : "wachtrij", Tags = tags, Speech = speech,
+            Status = silent ? "stil" : "wachtrij", Tags = tags, Speech = speech, Added = DateTime.Now,
         };
         SaveChunk(c, required: true);     // eerst de gegevens op schijf; lukt dat niet, dan blijft het stuk in het geheugen
         lock (_lock)
@@ -469,6 +470,35 @@ public class Meeting
         }
     }
 
+    int _behindLogged;
+    double _liveTimeout = LiveTimeoutMin;      // seconden; past zich aan aan hoe snel Gemini nu antwoordt
+    public double LiveTimeout => _liveTimeout;
+    public const double LiveTimeoutMin = 45, LiveTimeoutMax = 120;
+
+    /// <summary>
+    /// Volgende time-out voor een live-aanvraag. Antwoordt Gemini traag, dan wacht Notulist langer, zodat een aanvraag
+    /// die bijna klaar was niet afgebroken en opnieuw verstuurd wordt (dubbele belasting, geen tekst). Na een time-out
+    /// 30 % langer; na een antwoord minstens 1,5 x de duur ervan; daarna zakt hij langzaam terug naar 45 s.
+    /// </summary>
+    public static double NextLiveTimeout(double current, double? answeredIn, bool timedOut)
+    {
+        double next = current;
+        if (timedOut) next = current * 1.3;
+        else if (answeredIn is double s) next = Math.Max(s * 1.5, current * 0.9);
+        return Math.Clamp(next, LiveTimeoutMin, LiveTimeoutMax);
+    }
+
+    void AdaptLiveTimeout(double? answeredIn, bool timedOut)
+    {
+        double old, now;
+        lock (_lock)
+        {
+            old = _liveTimeout;
+            _liveTimeout = now = NextLiveTimeout(old, answeredIn, timedOut);
+        }
+        if (Math.Abs(now - old) >= 10) Log.Write($"live: time-out nu {now:0} s (was {old:0} s)");
+    }
+
     void LiveWorker()
     {
         try { LiveLoop(); }
@@ -480,7 +510,8 @@ public class Meeting
         foreach (var seq in _queue.GetConsumingEnumerable(_life.Token))
         {
             Chunk? c;
-            bool defer = false, skip = false;
+            bool defer = false, skip = false, behind = false;
+            int lag = Math.Max(1, Config.Int("live_max_lag"));
             lock (_lock)
             {
                 if (!_chunks.TryGetValue(seq, out c) || c.Status is "klaar" or "bezig" or "stil") continue;
@@ -488,6 +519,11 @@ public class Meeting
                 // en kosten). Loopt ze nog, dan wacht het stuk; mislukt ze, dan wordt het daarna alsnog verwerkt (noodtekst).
                 if (_final.Status == "bezig" || _redo) { defer = true; c.Error = "wacht tot de eindtranscriptie klaar is"; }
                 else if (State != "opname" && File.Exists(TranscriptPath)) { skip = true; c.Status = "klaar"; c.Error = null; SaveChunk(c); }
+                // live loopt achter (Gemini traag of overbelast): eerst het nieuwste stuk, zodat de live-tekst en de assistent
+                // bij blijven. Oudere stukken wachten; de eindtranscriptie verwerkt ze toch, en ze komen later nog aan de beurt.
+                else if (State == "opname" && c.Added != default && (DateTime.Now - c.Added).TotalSeconds > lag &&
+                         _chunks.Values.Any(x => x.Seq > c.Seq && x.Status == "wachtrij" && !x.Silent))
+                { behind = true; c.Error = "wacht: live verwerkt eerst de nieuwste stukken"; }
                 else c.Status = "bezig";
                 _version++;
             }
@@ -495,6 +531,12 @@ public class Meeting
             if (defer)
             {
                 Task.Delay(TimeSpan.FromSeconds(20), _life.Token).ContinueWith(t => { if (!t.IsCanceled) Enqueue(seq); });
+                continue;
+            }
+            if (behind)
+            {
+                if (Interlocked.Increment(ref _behindLogged) % 20 == 1) Log.Write($"live #{seq}: achterstand, eerst nieuwere stukken");
+                Task.Delay(TimeSpan.FromSeconds(Math.Clamp(lag / 2.0, 1, 60)), _life.Token).ContinueWith(t => { if (!t.IsCanceled) Enqueue(seq); });
                 continue;
             }
             try
@@ -506,7 +548,7 @@ public class Meeting
                 var text = Gemini.Generate(Config.Str("live_model"),
                     Prompts.TranscribeParts(wav, Participants, Glossary, voices, Context(seq),
                                             labels: voices.Count > 0 || tags != null, channels: tags, ownName: OwnName),
-                    thinking: 0, timeoutSec: 45, maxTokens: 1024, attempts: 2, ct: _life.Token).GetAwaiter().GetResult();
+                    thinking: 0, timeoutSec: (int)Math.Round(_liveTimeout), maxTokens: 1024, attempts: 2, ct: _life.Token).GetAwaiter().GetResult();
                 // tegen de gemeten spraak nakijken: leeg bij spraak = mislukt; leeg of veel tekst bij bijna geen spraak = stilte
                 var (chk, kind, why, _) = Util.CheckTranscript(text, c.Speech);
                 if (kind == "leeg") throw new AiException(why!);
@@ -521,6 +563,7 @@ public class Meeting
                     _version++;
                     SaveChunk(c);
                 }
+                AdaptLiveTimeout((DateTime.Now - t0).TotalSeconds, false);
                 Log.Write($"live #{seq} ({c.Dur:0} s, {voices.Count} stemmen, {Config.Str("live_model")}) in {(DateTime.Now - t0).TotalSeconds:0.0} s");
                 WriteLive();
             }
@@ -564,6 +607,7 @@ public class Meeting
                     _version++;
                     SaveChunk(c);
                 }
+                if (AiException.Cause(e) == "time-out") AdaptLiveTimeout(null, true);
                 var wait = quota
                     ? TimeSpan.FromTicks(NetRetryDelay.Ticks * Math.Min(2 + tries, 6))
                     : TimeSpan.FromTicks(Math.Min(NetRetryDelay.Ticks * 2, NetRetryDelay.Ticks / 6 * Math.Min(tries, 12)));

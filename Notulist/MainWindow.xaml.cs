@@ -2020,9 +2020,9 @@ public sealed partial class MainWindow : Window
                 ? "⚠ De microfoon is niet beschikbaar; Notulist probeert ze opnieuw te openen. Kies eventueel een andere microfoon."
                 : "⚠ De microfoon gaf geen geluid meer (slaapstand of losgekoppeld); de opname is opnieuw gestart";
         }
-        else if (_micWatch.DeadFor(now) > 3 && _micWatch.Level == 0)
+        else if (_micWatch.DeadFor(now) > 3 && _micWatch.Level == 0 && Util.MicSilenceWarns(online, _sysWatch.SilentFor(now)))
             warn = "⚠ Deze microfoon geeft geen geluid; kies een andere of controleer of ze gedempt is";
-        else if (_micWatch.DeadFor(now) > lim)
+        else if (_micWatch.DeadFor(now) > lim && Util.MicSilenceWarns(online, _sysWatch.SilentFor(now)))
             warn = $"⚠ Al {_micWatch.DeadFor(now):0} s geen signaal van de microfoon: gedempt of losgekoppeld?";
         else if (!online && _micWatch.SilentFor(now) > lim)
             warn = $"⚠ Al {_micWatch.SilentFor(now):0} s geen spraak via de microfoon: is dit de juiste microfoon, staat ze niet gedempt?";

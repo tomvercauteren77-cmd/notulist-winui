@@ -88,7 +88,7 @@ Het tabblad **Assistent** verschijnt alleen als er een Anthropic-sleutel (Claude
 
 Naast de timer staan niveaumeters: **Mic** (microfoon) en **PC** (computergeluid, bij online vergaderingen). Notulist waarschuwt in de statusbalk, en de knop op de taakbalk knippert, als:
 
-- de microfoon geen signaal geeft (gedempt of losgekoppeld);
+- de microfoon geen signaal geeft (gedempt of losgekoppeld). Bij een online vergadering niet zolang de anderen praten: een speakerphone met echo-onderdrukking geeft dan gewoon stilte als niemand in de zaal spreekt;
 - in een ruimte 30 s geen spraak binnenkomt (verkeerde microfoon?);
 - bij een online vergadering 30 s geen computergeluid binnenkomt terwijl jij ook niet spreekt.
 
@@ -172,7 +172,7 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 - **Controle bij het opstarten**: Notulist kijkt bij elke start na of je Gemini-sleutel werkt, of de gekozen modellen nog bestaan, en laat een kort proefzinnetje transcriberen. Alles goed: een groene melding bovenaan. Is een gekozen model verdwenen of geweigerd (bv. voor een nieuw Google-project), dan stelt Notulist het nieuwste beschikbare model voor; **Voorgesteld model gebruiken** zet het recht.
 - **Updates**: is er een nieuwe versie, dan vraagt Notulist bij het starten of ze mag worden geïnstalleerd. Notulist sluit dan even af en start opnieuw; je vergaderingen, instellingen en sleutels blijven. Met *Deze versie overslaan* vraagt Notulist het pas weer bij de volgende versie.
 - **Crash of stroom weg tijdens de opname**: bij de volgende start stelt Notulist voor om verder op te nemen of de vergadering te verwerken. Wat opgenomen was, is bewaard.
-- **Gemini overbelast of time-out**: de melding zegt wat er aan de hand is (overbelast, te veel aanvragen, time-out, geen verbinding of tegoed op) en hoeveel stukken wachten. Ze worden vanzelf opnieuw verstuurd. Na het stoppen verwerkt de eindtranscriptie alle audio; de wachtende live-stukken worden dan niet meer apart verstuurd.
+- **Gemini overbelast of time-out**: de melding zegt wat er aan de hand is (overbelast, te veel aanvragen, time-out, geen verbinding of tegoed op) en hoeveel stukken wachten. Ze worden vanzelf opnieuw verstuurd. Na het stoppen verwerkt de eindtranscriptie alle audio; de wachtende live-stukken worden dan niet meer apart verstuurd. Loopt de live-tekst meer dan 2 minuten achter, dan verwerkt Notulist eerst het nieuwste stuk, zodat de live-tekst en de assistent bij blijven; de oudere stukken volgen later en komen hoe dan ook in de eindtranscriptie. Antwoordt Gemini traag, dan wacht Notulist ook langer op een antwoord (tot 2 minuten) in plaats van de aanvraag af te breken.
 - **Geen internet**: de opname loopt gewoon door. De live-stukken wachten en worden vanzelf verstuurd als de verbinding terug is. Ook het verslag wacht (standaard tot 15 minuten; in te stellen bij Instellingen).
 - **Gemini-tegoed op**: de melding zegt dan *tegoed of quotum op*. Vul aan op aistudio.google.com (Billing). De opname loopt door; de wachtende stukken worden daarna vanzelf verwerkt.
 - **Geen of een verkeerde API-sleutel**: open Instellingen, plak de sleutel en klik **Testen**.

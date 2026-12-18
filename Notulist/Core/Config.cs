@@ -27,6 +27,7 @@ public static class Config
         ["audio_days"] = 0,                   // bewaartermijn opnames zonder reeks (0 = altijd bewaren); per reeks: series.<naam>.audio_dagen
         ["final_workers"] = 4,
         ["live_workers"] = 2,
+        ["live_max_lag"] = 120,          // seconden: loopt live verder achter, dan eerst de nieuwste stukken
         ["data_dir"] = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Notulist"),
         ["glossary"] = "",
         ["mic"] = "",
