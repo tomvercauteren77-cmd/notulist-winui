@@ -182,6 +182,30 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
           && Parse.NotesWithAgendaHeading(nh, new AgendaItem("Planning", 1, "Project B")) is null
           && Parse.NotesWithAgendaHeading(nh, new AgendaItem("Project A", 0, "")) is null,
           "Notities: subpunt met dezelfde naam onder een ander hoofdpunt krijgt een eigen kopje: " + nh.Replace("\n", "/"));
+    // rechtsklik: hoofdpunt / subpunt maken
+    {
+        var agl = Parse.AgendaItems("Agenda\n1. Opening\n2. Status\n•\tWerkgroep A\n•\tWerkgroep B\n3. Beslissingen\n4. Varia");
+        var up = Parse.SetAgendaLevel(agl, 2, 0)!;     // Werkgroep A wordt hoofdpunt; Werkgroep B komt eronder
+        Check(Tree(up) == "1. Opening | 2. Status | Werkgroep A | > Werkgroep B | 3. Beslissingen | 4. Varia" && up[3].Parent == "Werkgroep A",
+              "Subpunt hoofdpunt maken: volgende subpunten gaan mee: " + Tree(up));
+        var down = Parse.SetAgendaLevel(agl, 4, 1)!;   // Beslissingen wordt subpunt van Status
+        Check(Tree(down) == "1. Opening | 2. Status | > Werkgroep A | > Werkgroep B | > 3. Beslissingen | 4. Varia" && down[4].Label == "2. Status › 3. Beslissingen",
+              "Hoofdpunt subpunt maken: onder het vorige hoofdpunt: " + Tree(down));
+        var down2 = Parse.SetAgendaLevel(agl, 1, 1)!;  // Status (met subpunten) wordt subpunt van Opening: subpunten gaan mee
+        Check(Tree(down2) == "1. Opening | > 2. Status | > Werkgroep A | > Werkgroep B | 3. Beslissingen | 4. Varia" && down2[3].Parent == "1. Opening",
+              "Hoofdpunt met subpunten subpunt maken: " + Tree(down2));
+        Check(Parse.SetAgendaLevel(agl, 0, 1) is null && Parse.SetAgendaLevel(agl, 1, 0) is null && Parse.SetAgendaLevel(agl, 99, 0) is null,
+              "Eerste punt kan geen subpunt worden; zelfde niveau of ongeldig = null");
+        var weird = new List<AgendaItem> { new("1.1 Opening", 0, ""), new("- streepje", 1, "1.1 Opening"), new("• Varia", 0, "") };
+        var terug = Parse.AgendaFromOutline(Parse.AgendaOutline(weird));
+        Check(terug.SequenceEqual(weird), "Eigen indeling letterlijk terug (nummers en tekens niet opnieuw geïnterpreteerd): " + Tree(terug));
+        var mo = new Meeting("Indeling", "An", "", new Dictionary<string, string> { ["agenda"] = "1. Opening\n2. Budget", ["agenda_niveaus"] = "- 1. Opening\n  - 2. Budget" }, false);
+        var po = Prompts.Report(mo, "An: hallo");
+        Check(po.Contains("Indeling van de agendapunten door de notulist") && po.Contains("- 1. Opening\n  - 2. Budget") && po.Contains("Agendadocument:\n1. Opening"),
+              "Verslagprompt bevat de eigen indeling van de agenda");
+        Check(Prompts.AgendaText(new Meeting("Zonder", "An", "", new Dictionary<string, string> { ["agenda"] = "1. Opening" }, false)) == "1. Opening",
+              "Zonder eigen indeling blijft de agenda het document");
+    }
     string? oud = null;
     var ppt = Path.Combine(dir, "oud.ppt");
     File.WriteAllBytes(ppt, [1, 2, 3]);

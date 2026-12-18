@@ -318,7 +318,7 @@
                         </Button>
                     </Grid>
                     <!-- Compacte rijen, even hoog als een regel in Mijn notities (standaard is een ListView-rij minstens 40 px). -->
-                    <ListView x:Name="AgendaList" Grid.Row="1" SelectionMode="Single" DoubleTapped="AgendaList_DoubleTapped"
+                    <ListView x:Name="AgendaList" Grid.Row="1" SelectionMode="Single" DoubleTapped="AgendaList_DoubleTapped" ContextRequested="AgendaList_ContextRequested"
                               IsItemClickEnabled="False">
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">

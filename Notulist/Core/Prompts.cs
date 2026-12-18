@@ -176,9 +176,19 @@ public static class Prompts
 
         """;
 
-    public static string Report(Meeting m, string transcript)
+    /// <summary>Agenda voor de AI: het document, en als de notulist punten anders ingedeeld heeft die indeling erboven.</summary>
+    public static string AgendaText(Meeting m)
     {
         var agenda = m.Doc("agenda").Trim();
+        var outline = m.Doc("agenda_niveaus").Trim();
+        if (agenda == "" || outline == "") return agenda;
+        return "Indeling van de agendapunten door de notulist (volg deze; een ingesprongen punt is een onderdeel van het " +
+               "hoofdpunt erboven):\n" + outline + "\n\nAgendadocument:\n" + agenda;
+    }
+
+    public static string Report(Meeting m, string transcript)
+    {
+        var agenda = Prompts.AgendaText(m);
         var prev = m.Doc("vorig_verslag").Trim();
         var template = m.Doc("sjabloon").Trim();
         var carried = Carried(m);
@@ -341,6 +351,42 @@ public static class Parse
             else items.Add(new AgendaItem(t, 1, parent));
         }
         return items;
+    }
+
+    /// <summary>
+    /// Agendapunt hoofdpunt (0) of subpunt (1) maken; null als dat niet kan (het eerste punt kan geen subpunt zijn).
+    /// Een hoofdpunt dat subpunt wordt, neemt zijn subpunten mee onder het hoofdpunt erboven; een subpunt dat hoofdpunt
+    /// wordt, krijgt de subpunten die erna komen.
+    /// </summary>
+    public static List<AgendaItem>? SetAgendaLevel(IReadOnlyList<AgendaItem> all, int index, int level)
+    {
+        if (index < 0 || index >= all.Count || level is not (0 or 1) || all[index].Level == level || level == 1 && index == 0) return null;
+        var res = new List<AgendaItem>();
+        string parent = "";
+        for (int i = 0; i < all.Count; i++)
+        {
+            var lv = i == index ? level : i == 0 ? 0 : all[i].Level;
+            if (lv == 0) { res.Add(new AgendaItem(all[i].Text, 0, "")); parent = all[i].Text; }
+            else res.Add(new AgendaItem(all[i].Text, 1, parent));
+        }
+        return res;
+    }
+
+    /// <summary>Indeling door de notulist, bewaard als document "agenda_niveaus": "- punt" en "  - subpunt".</summary>
+    public static string AgendaOutline(IEnumerable<AgendaItem> items) =>
+        string.Join("\n", items.Select(a => (a.Level == 0 ? "- " : "  - ") + a.Text.Replace("\n", " ")));
+
+    /// <summary>Terug uit <see cref="AgendaOutline"/>; letterlijk (geen nummers of opsommingstekens herkennen).</summary>
+    public static List<AgendaItem> AgendaFromOutline(string outline)
+    {
+        var res = new List<AgendaItem>();
+        string parent = "";
+        foreach (var line in outline.Replace("\r", "").Split('\n'))
+        {
+            if (line.StartsWith("  - ") && res.Count > 0) res.Add(new AgendaItem(line[4..].Trim(), 1, parent));
+            else if (line.StartsWith("- ") || line.StartsWith("  - ")) { parent = line[(line.IndexOf("- ") + 2)..].Trim(); res.Add(new AgendaItem(parent, 0, "")); }
+        }
+        return res.Where(a => a.Text != "").ToList();
     }
 
     static readonly Regex AgendaWord = new(@"^(agenda|dagorde|agendapunten|programma)\b", RegexOptions.IgnoreCase);

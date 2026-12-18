@@ -1083,11 +1083,14 @@ public sealed partial class MainWindow : Window
         if (kind == "agenda")
         {
             _agendaCurrent = null;
+            await DropAgendaOutline();   // eigen indeling hoorde bij de vorige agenda
             SetAgendaText(text);
             var main = _agendaAll.Count(a => a.Level == 0);
             var sub = _agendaAll.Count - main;
             SetStatus($"Agenda: {main} punten" + (sub == 0 ? "" : $" en {sub} subpunten" +
-                      (AgendaSubCheck.IsChecked == true ? "" : " (lange agenda: alleen de hoofdpunten getoond; vink Subpunten aan om alles te zien)")));
+                      (AgendaSubCheck.IsChecked == true ? "" : _agendaAll.Count > AgendaMaxWithSub
+                          ? " (lange agenda: alleen de hoofdpunten getoond; vink Subpunten aan om alles te zien)"
+                          : " (vink Subpunten aan om ze te zien)")) + "; rechtsklik op een punt om het hoofd- of subpunt te maken");
             return;
         }
         var (present, absent) = Parse.Attendees(text);
@@ -1119,8 +1122,17 @@ public sealed partial class MainWindow : Window
         if (kind == "agenda")
         {
             _agendaCurrent = null;
+            await DropAgendaOutline();
             SetAgendaText(null);
         }
+    }
+
+    /// <summary>Eigen indeling van de agendapunten (document agenda_niveaus) wissen, bij een andere of geen agenda.</summary>
+    async Task DropAgendaOutline()
+    {
+        if (!_docs.ContainsKey(AgendaOutlineDoc)) return;
+        _docs.Remove(AgendaOutlineDoc);
+        if (!await SetMeetingDoc(AgendaOutlineDoc, null)) Log.Write("indeling agenda bleef bij de vergadering");
     }
 
     /// <summary>Document bij de open vergadering bewaren of wissen; bij een fout een melding en false.</summary>
@@ -1265,26 +1277,84 @@ public sealed partial class MainWindow : Window
     void SetAgendaText(string? text)
     {
         _agendaCurrent = null;
-        _agendaAll = text is null ? new() : Parse.AgendaItems(text);
+        // eigen indeling van de notulist (rechtsklik › hoofdpunt/subpunt) gaat voor op wat uit het document gelezen werd
+        _agendaAll = text is null ? new()
+            : _docs.TryGetValue(AgendaOutlineDoc, out var o) && Parse.AgendaFromOutline(o.Text) is { Count: > 0 } own ? own
+            : Parse.AgendaItems(text);
         var hasSub = _agendaAll.Any(a => a.Level > 0);
         AgendaSubCheck.IsEnabled = hasSub;
         AgendaSubCheck.IsChecked = hasSub && Config.Bool("agenda_subpoints") && _agendaAll.Count <= AgendaMaxWithSub;
         ApplyAgendaLevels();
     }
 
-    /// <summary>Getoonde punten bijwerken; het huidige punt blijft aangeduid (of zijn hoofdpunt als subpunten wegvallen).</summary>
-    void ApplyAgendaLevels()
+    /// <summary>Getoonde punten bijwerken; het huidige punt blijft aangeduid (of zijn hoofdpunt als subpunten wegvallen).
+    /// <paramref name="keep"/>: het huidige punt zoals het nu in <see cref="_agendaAll"/> staat (na een niveauwijziging).</summary>
+    void ApplyAgendaLevels(AgendaItem? keep = null)
     {
-        var curLabel = _agendaCurrent is int c && c < _agendaShown.Count ? _agendaShown[c] : null;
+        var cur = keep ?? (_agendaCurrent is int c && c < _agendaShown.Count ? _agendaShown[c] : null);
         _agendaShown = AgendaSubCheck.IsChecked == true ? _agendaAll : _agendaAll.Where(a => a.Level == 0).ToList();
         _agendaItems = _agendaShown.Select(a => a.Label).ToList();
-        if (curLabel != null)
+        if (cur != null)
         {
-            var ix = _agendaShown.IndexOf(curLabel);
-            if (ix < 0 && curLabel.Level > 0) ix = _agendaShown.FindIndex(a => a.Level == 0 && a.Text == curLabel.Parent);
+            var ix = _agendaShown.FindIndex(a => ReferenceEquals(a, cur));
+            if (ix < 0) ix = _agendaShown.IndexOf(cur);
+            if (ix < 0 && cur.Level > 0) ix = _agendaShown.FindIndex(a => a.Level == 0 && a.Text == cur.Parent);
             _agendaCurrent = ix >= 0 ? ix : null;
         }
         RenderAgenda();
+    }
+
+    const string AgendaOutlineDoc = "agenda_niveaus";
+
+    /// <summary>Rechtsklik (of menutoets) op een agendapunt: nu bespreken, hoofdpunt maken, subpunt maken.</summary>
+    void AgendaList_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
+    {
+        DependencyObject? d = e.OriginalSource as DependencyObject;
+        while (d != null && d is not ListViewItem) d = VisualTreeHelper.GetParent(d);
+        if (d is not ListViewItem lvi || AgendaList.IndexFromContainer(lvi) is not (int i and >= 0) || i >= _agendaShown.Count) return;
+        e.Handled = true;
+        AgendaList.SelectedIndex = i;
+        var a = _agendaShown[i];
+        var all = _agendaAll.FindIndex(x => ReferenceEquals(x, a));
+        var prevMain = all > 0 ? _agendaAll.Take(all).LastOrDefault(x => x.Level == 0) : null;
+        var menu = new MenuFlyout();
+        var now = new MenuFlyoutItem { Text = "Nu bespreken", Icon = new SymbolIcon(Symbol.Play) };
+        now.Click += (_, _) => AgendaMark(i);
+        var up = new MenuFlyoutItem { Text = "Hoofdpunt maken", Icon = new FontIcon { Glyph = "" }, IsEnabled = a.Level > 0 };
+        up.Click += (_, _) => _ = ChangeAgendaLevel(a, 0);
+        var down = new MenuFlyoutItem
+        {
+            Text = prevMain != null && a.Level == 0 ? $"Subpunt maken van \"{(prevMain.Text.Length > 40 ? prevMain.Text[..39] + "…" : prevMain.Text)}\"" : "Subpunt maken",
+            Icon = new FontIcon { Glyph = "" }, IsEnabled = a.Level == 0 && prevMain != null,
+        };
+        down.Click += (_, _) => _ = ChangeAgendaLevel(a, 1);
+        menu.Items.Add(now);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(up);
+        menu.Items.Add(down);
+        if (e.TryGetPosition(lvi, out var pt)) menu.ShowAt(lvi, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = pt });
+        else menu.ShowAt(lvi);
+    }
+
+    /// <summary>Agendapunt hoofdpunt (0) of subpunt (1) maken; de indeling wordt bij de vergadering bewaard en gaat naar de AI.</summary>
+    async Task ChangeAgendaLevel(AgendaItem a, int level)
+    {
+        var ix = _agendaAll.FindIndex(x => ReferenceEquals(x, a));
+        if (Parse.SetAgendaLevel(_agendaAll, ix, level) is not { } upd) return;
+        var curIx = _agendaCurrent is int c && c < _agendaShown.Count ? _agendaAll.FindIndex(x => ReferenceEquals(x, _agendaShown[c])) : -1;
+        var outline = Parse.AgendaOutline(upd);
+        if (!await SetMeetingDoc(AgendaOutlineDoc, outline)) return;
+        _docs[AgendaOutlineDoc] = ("eigen indeling", outline);
+        _agendaAll = upd;
+        AgendaSubCheck.IsEnabled = upd.Any(x => x.Level > 0);
+        if (level == 1) AgendaSubCheck.IsChecked = true;   // anders verdwijnt het punt meteen uit beeld
+        else if (!AgendaSubCheck.IsEnabled) AgendaSubCheck.IsChecked = false;
+        ApplyAgendaLevels(curIx >= 0 ? upd[curIx] : null);
+        if (curIx < 0) _agendaCurrent = null;
+        var moved = upd[ix];
+        var shown = _agendaShown.FindIndex(x => ReferenceEquals(x, moved));
+        if (shown >= 0) { AgendaList.SelectedIndex = shown; AgendaList.ScrollIntoView(AgendaList.Items[shown]); }
+        SetStatus(level == 0 ? $"\"{moved.Text}\" is nu een hoofdpunt" : $"\"{moved.Text}\" is nu een subpunt van \"{moved.Parent}\"");
     }
 
     void AgendaSubCheck_Click(object sender, RoutedEventArgs e)

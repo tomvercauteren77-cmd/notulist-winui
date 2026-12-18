@@ -26,6 +26,13 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Nieuw in 2.14.0: agendapunt hoofd- of subpunt maken
+
+- **Rechtsklik** op een agendapunt: Nu bespreken, Hoofdpunt maken, Subpunt maken (onder het hoofdpunt erboven, met
+  zijn subpunten). De indeling wordt bij de vergadering bewaard (document agenda_niveaus) en gaat mee naar de AI voor
+  het verslag en de assistent. Een andere agenda kiezen of de agenda wissen begint opnieuw.
+- Bevat ook de verbeteringen uit twee codereviews op de agenda (hieronder, 2.13.1 is niet apart uitgebracht).
+
 ## 2.13.1: codereview agenda
 
 - Geen valse subpunten meer bij een agenda die volledig ingesprongen is, "1.1" zonder punt 1, een kop "Agenda" boven
