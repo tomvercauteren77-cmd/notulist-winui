@@ -1798,6 +1798,56 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
           "Oorzaak: een verlopen live-aanvraag heet time-out, niet geen verbinding");
     Check(!Util.MicSilenceWarns(true, 3) && Util.MicSilenceWarns(true, 30) && Util.MicSilenceWarns(false, 0),
           "Microfoonwaarschuwing: niet terwijl de anderen online praten, wel als iedereen zwijgt of zonder online vergadering");
+
+    // PT09: opname zonder live-transcriptie (instelling, per reeks aan te passen)
+    Check(Config.Bool("live_transcription") && Config.Bool("assistant_on") && Series.Current == "" && Series.Bool("live_transcription"),
+          "Live-transcriptie en assistent staan standaard aan; losse vergaderingen volgen de instelling");
+    Config.Set("live_transcription", false);
+    Check(!Series.Bool("live_transcription"), "Losse vergadering: instelling live-transcriptie uit wordt gevolgd");
+    Series.Create("Reeks live", "");
+    Check(!Series.Bool("live_transcription", "Reeks live"), "Nieuwe reeks neemt de huidige instelling over");
+    Series.Set("Reeks live", "live_transcription", true);
+    Check(Series.Bool("live_transcription", "Reeks live") && !Series.Bool("live_transcription"), "Per reeks aan te passen, los van de instelling");
+    Series.Delete("Reeks live");
+    Config.Set("live_transcription", true);
+    var nlCalls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+    Config.Set("live_model", "live-nl");
+    Config.Set("final_model", "eind-nl");
+    Gemini.FakeResponse = (model, _) => { nlCalls.Enqueue(model); return model == "eind-nl" ? ("An: alles in één keer.", "STOP") : null; };
+    var nl = new Meeting("Zonder live", "An", "", null, false) { Live = false };
+    for (int i = 0; i < 3; i++) nl.AddChunk(i, i * 6, Talk(6), false, null, 6.0);
+    await Task.Delay(800);
+    bool quiet = nlCalls.IsEmpty && nl.Snapshot().Chunks.All(c => c.Status == "opgenomen") && nl.Snapshot().Pending == 0;
+    nl.Finalize(null);
+    await IdleP(nl);
+    var nls = nl.Snapshot();
+    var usage = nl.Usage();
+    Check(quiet && nls.Final.Status == "klaar" && !nlCalls.Contains("live-nl") && nlCalls.Contains("eind-nl") &&
+          nls.Chunks.All(c => c.Status == "klaar" && c.Replaced) && usage.LiveCalls == 0 && usage.FinalCalls > 0 && Math.Abs(usage.FinalAudio - 18) < 0.5 &&
+          File.ReadAllText(nl.TranscriptPath).Contains("alles in één keer"),
+          $"Zonder live-transcriptie: geen live-aanvragen, na het stoppen één eindtranscriptie (live {usage.LiveCalls}, eind {usage.FinalCalls}, {usage.FinalAudio:0} s)");
+    Check(File.ReadAllLines(Log.FilePath).Any(l => l.Contains("eind: Eindtranscriptie: 1/1 delen klaar")) &&
+          File.ReadAllLines(Log.FilePath).Any(l => l.Contains("verbruik: live 0 aanvragen") && l.Contains("zonder live-transcriptie")),
+          "Eindvoortgang in delen, verbruik per fase in het logboek");
+    nl.Close();
+    var nlo = Meeting.Open(nl.Dir);
+    var info = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(nl.Dir, "info.json")))!;
+    Check(!nlo.Live && nlo.Snapshot().Chunks.All(c => c.Status == "klaar" && c.Replaced) && info["verbruik"]?["eind_aanvragen"]?.GetValue<int>() > 0,
+          "Heropend: keuze zonder live bewaard, stukken staan in de eindtranscriptie, verbruik in info.json");
+    nlo.Close();
+    // met live: mislukte eindtranscriptie-delen tellen in de voortgang
+    Gemini.FakeResponse = (model, _) => model == "eind-nl" ? ("", "SAFETY") : ("An: live.", "STOP");
+    Config.Set("final_group_seconds", 6);
+    var fl = new Meeting("Deel mislukt", "An", "", null, false);
+    for (int i = 0; i < 2; i++) fl.AddChunk(i, i * 6, Talk(6), false, null, 6.0);
+    await IdleP(fl);
+    fl.Finalize(null);
+    await IdleP(fl);
+    Check(File.ReadAllLines(Log.FilePath).Any(l => l.Contains("delen klaar, 2 mislukt (daar komt de live-tekst)")),
+          "Eindvoortgang toont het aantal mislukte delen");
+    fl.Close();
+    Gemini.FakeResponse = null;
+    foreach (var k in new[] { "live_model", "final_model", "final_group_seconds" }) Config.Set(k, Config.Default(k)!);
     Config.Set("final_workers", Config.Default("final_workers")!);
 
     // PT02: oorzaak van een tijdelijke fout

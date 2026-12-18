@@ -26,6 +26,23 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Volgende versie (nog niet vrijgegeven): praktijktest online vergadering
+
+Na een online vergadering van 40 minuten waarin Gemini traag antwoordde (503, 40-90 s per stuk):
+
+- **Live-transcriptie facultatief** (`live_transcription`, standaard aan): uit = de audio blijft lokaal tot het stoppen
+  en gaat dan één keer naar Gemini; geen live-tekst, geen assistent. Geldt voor losse vergaderingen; per reeks aan te
+  passen in het reeksmenu (`Series.Bool`, reeks zonder eigen keuze volgt de instelling). Niets extra op het hoofdscherm.
+- **Assistent meteen aan** (`assistant_on`, standaard aan, ook per reeks).
+- **Eenduidige eindstatus**: na het stoppen gaat de eindvoortgang voor op live-meldingen ("de opname loopt gewoon door"
+  alleen nog tijdens de opname); de voortgang toont delen klaar en mislukt; het Live-tabblad meldt dat de eindverwerking
+  bezig of klaar is, en stukken die alleen in de eindtranscriptie staan heten zo (`vervangen` in de stuk-json).
+- **Verbruik per fase**: aantal aanvragen en minuten audio, live en eind, in het logboek en in info.json (`verbruik`).
+- **Live bij een trage Gemini**: bij achterstand eerst het nieuwste stuk (`live_max_lag`, 120 s), live-time-out past
+  zich aan (45-120 s), een verlopen aanvraag heet "time-out", geen microfoonwaarschuwing terwijl de anderen online praten.
+- **Gids "Eerste stappen"** (Assets\Starten.md): opent bij de eerste start (nog geen vergaderingen, `guide_shown`), en
+  via de handleiding (knop *Eerste stappen*).
+
 ## 2.15.1: lange spraak zonder pauze, inlezen
 
 Uit twee extra codereviewrondes (ChatGPT) na 2.15.0:

@@ -153,9 +153,18 @@ public static class Render
     }
 
     /// <summary>Live-tekst per stuk, met scheidingslijnen waar een agendapunt begon.</summary>
-    public static void Live(RichTextBlock box, List<Chunk> chunks, List<AgendaMark> marks, Action<double>? play = null)
+    /// <param name="banner">uitleg bovenaan (zonder live-transcriptie, eindverwerking bezig of klaar)</param>
+    /// <param name="finalOwns">de eindtranscriptie loopt of is klaar: wachtende stukken gaan daar naartoe, niet meer live</param>
+    public static void Live(RichTextBlock box, List<Chunk> chunks, List<AgendaMark> marks, Action<double>? play = null,
+                            string? banner = null, bool finalOwns = false)
     {
         box.Blocks.Clear();
+        if (banner != null)
+        {
+            var b = new Paragraph { Margin = new Thickness(0, 0, 0, 12), FontWeight = FontWeights.SemiBold, Foreground = AgendaBrush };
+            b.Inlines.Add(new Run { Text = banner });
+            box.Blocks.Add(b);
+        }
         int mi = 0;
         void Agenda(string item)
         {
@@ -186,13 +195,19 @@ public static class Render
                     else p.Inlines.Add(new Run { Text = line });
                 }
             }
-            else if (c.Status == "fout")
+            else if (c.Status == "fout" && !finalOwns)
                 p.Inlines.Add(new Run { Text = $"⚠ {c.Error}  (knop 'Mislukte stukken opnieuw')", Foreground = ErrBrush });
             else
             {
                 var t = c.Status switch
                 {
-                    "stil" => "(stilte)", "klaar" => "(geen spraak)", "bezig" => "transcriberen…", _ => "in de wachtrij…",
+                    "stil" => "(stilte)",
+                    "klaar" when c.Replaced => "(staat in de eindtranscriptie)",
+                    "klaar" => "(geen spraak)",
+                    "opgenomen" => finalOwns ? "(gaat naar de eindtranscriptie)" : "(opgenomen; tekst na het stoppen)",
+                    _ when finalOwns => "(gaat naar de eindtranscriptie)",
+                    "bezig" => "transcriberen…",
+                    _ => "in de wachtrij…",
                 };
                 p.Inlines.Add(new Run { Text = t, FontStyle = Windows.UI.Text.FontStyle.Italic, Foreground = Res("TextFillColorTertiaryBrush") });
             }

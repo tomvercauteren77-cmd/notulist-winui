@@ -10,7 +10,7 @@ namespace Notulist;
 public static class Series
 {
     /// <summary>Instellingen die per reeks gelden; zonder reeks staan ze gewoon in config.json.</summary>
-    public static readonly string[] ScopedKeys = ["people", "not_expected", "glossary", "output"];
+    public static readonly string[] ScopedKeys = ["people", "not_expected", "glossary", "output", "live_transcription", "assistant_on"];
 
     static JsonObject All() => Config.Node("series") as JsonObject ?? new JsonObject();
 
@@ -85,6 +85,14 @@ public static class Series
         var cur = Current;
         if (cur != "" && Get(cur)[key] is JsonNode n) return n;
         return cur == "" ? Config.Node(key) : null;
+    }
+
+    /// <summary>Aan/uit van de huidige reeks; heeft de reeks er (nog) geen eigen keuze voor, dan de instelling.</summary>
+    public static bool Bool(string key, string? series = null)
+    {
+        var cur = series ?? Current;
+        if (cur != "" && Get(cur)[key] is JsonValue v && v.TryGetValue<bool>(out var b)) return b;
+        return Config.Bool(key);
     }
 
     public static string Str(string key) => Scoped(key) is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";

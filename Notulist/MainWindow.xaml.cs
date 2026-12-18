@@ -178,6 +178,7 @@ public sealed partial class MainWindow : Window
         }
         // focus in het venster: zonder focus komen sneltoetsen (Ctrl+Shift+S, F8, F1) niet aan tot je eerst klikt
         TitleBox.Focus(FocusState.Programmatic);
+        GuideOnFirstStart();
         if (Keys.Gemini is null && !Gemini.Fake &&
             await Ask("Geen Gemini API-sleutel", "Er is nog geen Gemini API-sleutel ingesteld. Zonder sleutel werkt de transcriptie niet. " +
                       "Nu instellen?", "Instellingen openen", "Later"))
@@ -762,6 +763,21 @@ public sealed partial class MainWindow : Window
         Add(cur != "" ? $"Reeks \"{cur}\" hernoemen…" : "Reeks hernoemen…", "", RenameSeries, free && cur != "");
         Add(cur != "" ? $"Reeks \"{cur}\" verwijderen" : "Reeks verwijderen", "", DeleteSeries, free && cur != "");
         Add($"Opnames bewaren: {RetentionLabel(Archive.RetentionDays(cur)).ToLowerInvariant()}…", "\uE74D", EditRetention);
+        if (cur != "")
+        {
+            void Toggle(string text, string key)
+            {
+                var it = new ToggleMenuFlyoutItem { Text = text, IsChecked = Series.Bool(key, cur), IsEnabled = free };
+                it.Click += (_, _) =>
+                {
+                    if (!Series.Set(cur, key, it.IsChecked)) SetStatus("⚠ Keuze van de reeks niet bewaard");
+                    else Log.Write($"reeks \"{cur}\": {key} = {it.IsChecked}");
+                };
+                SeriesMenu.Items.Add(it);
+            }
+            Toggle("Live-transcriptie in deze reeks", "live_transcription");
+            Toggle("Assistent meteen aan in deze reeks", "assistant_on");
+        }
         SeriesMenu.Items.Add(new MenuFlyoutSeparator());
         Add("Laatste vergadering van de reeks openen", "",
             async () => { if (Series.LastMeetingDir(cur) is string d) await OpenMeeting(d); }, cur != "" && Series.LastMeetingDir(cur) != null);
@@ -1484,6 +1500,8 @@ public sealed partial class MainWindow : Window
         _actionsSeen = -1;
         _meeting.SetAttendance(PresentList(), AbsentList());
         _meeting.OwnName = OwnNameBox.Text.Trim();
+        _meeting.Live = Series.Bool("live_transcription");
+        Log.Write(_meeting.Live ? "live-transcriptie aan" : "zonder live-transcriptie: audio blijft lokaal tot het stoppen");
         foreach (var m in _agendaPending) _meeting.MarkAgenda(m.Seconds, m.Item);
         _agendaPending = new();
         _notesSaved = "";
@@ -1583,11 +1601,21 @@ public sealed partial class MainWindow : Window
         UpdateButtons();
         SetStatus(RecStatus);
         Tabs.SelectedItem = TabLive;
+        if (_meeting is { } lm && lm.Live && Series.Bool("assistant_on") && Assistant.Available && !AssistToggle.IsOn) AssistToggle.IsOn = true;
+        UpdateAssistHint();
         PrepExpander.IsExpanded = false;          // tijdens de vergadering: ruimte voor agenda en notities
         NotesBox.Focus(FocusState.Programmatic);
     }
 
-    string RecStatus => _system != null ? "● Opname loopt (microfoon + computergeluid)" : "● Opname loopt";
+    /// <summary>Uitleg boven de live-tekst: zonder live-transcriptie, of de eindverwerking heeft het overgenomen.</summary>
+    static string? LiveBanner(Meeting m, Snapshot s) =>
+        s.Final.Status == "klaar" ? "Live-tekst afgesloten: de definitieve transcriptie staat in het tabblad Transcriptie."
+        : s.Final.Status == "bezig" && m.State != "opname" ? "Eindverwerking bezig: de live-tekst hieronder is voorlopig; wat nog ontbreekt, komt in de eindtranscriptie."
+        : !m.Live ? "Opname zonder live-transcriptie: de audio blijft op deze computer en wordt na Stoppen en verwerken in één keer uitgeschreven."
+        : null;
+
+    string RecStatus => (_system != null ? "● Opname loopt (microfoon + computergeluid)" : "● Opname loopt") +
+                        (_meeting is { Live: false } ? " · zonder live-transcriptie" : "");
 
     void StopSystemAudio()
     {
@@ -1934,7 +1962,8 @@ public sealed partial class MainWindow : Window
         if (snap.Version == _seenVersion) return;
         _seenVersion = snap.Version;
         var atBottom = LiveScroll.VerticalOffset >= LiveScroll.ScrollableHeight - 40;
-        if (snap.Chunks.Count > 0 || m.AgendaMarks.Count > 0) Render.Live(LiveView, snap.Chunks, m.AgendaMarks, PlayAt);
+        if (snap.Chunks.Count > 0 || m.AgendaMarks.Count > 0) Render.Live(LiveView, snap.Chunks, m.AgendaMarks, PlayAt, LiveBanner(m, snap),
+                                                                           m.State != "opname" && snap.Final.Status is "bezig" or "klaar");
         if (atBottom) LiveScroll.UpdateLayout();
         if (atBottom) LiveScroll.ChangeView(null, LiveScroll.ScrollableHeight, null, true);
         _failed = snap.Chunks.Count(c => c.Status == "fout");
@@ -1980,14 +2009,14 @@ public sealed partial class MainWindow : Window
             SetFinal("✓ Alle audio staat weer op schijf");
             if (_recording) SetStatus(_paused ? "⏸ Gepauzeerd: wat nu gezegd wordt, komt niet in de opname" : RecStatus);
         }
-        else if (f.Status is "klaar" or "fout") { }
+        else if (f.Status is "klaar" or "fout" or "bezig") { }   // de eindvoortgang gaat voor: live wacht dan niet meer
         else if (snap.NetDown is DateTime nq && snap.Pending > 0 && snap.Quota)
             SetFinal($"⚠ Gemini weigert: tegoed of quotum op (sinds {nq:HH:mm}). Vul aan op aistudio.google.com (Billing). " +
-                     $"{snap.Pending} stuk(ken) wachten en worden daarna vanzelf verwerkt; de opname loopt gewoon door.");
+                     $"{snap.Pending} stuk(ken) wachten en worden daarna vanzelf verwerkt" + (_recording ? "; de opname loopt gewoon door." : "."));
         else if (snap.NetDown is DateTime nd && snap.Pending > 0)
-            SetFinal($"⚠ {AiException.CauseText(snap.NetCause)} (sinds {nd:HH:mm}): {snap.Pending} stuk(ken) wachten" +
+            SetFinal($"⚠ {AiException.CauseText(snap.NetCause)} ({Config.Str("live_model")}, sinds {nd:HH:mm}): {snap.Pending} stuk(ken) wachten" +
                      (snap.Chunks.Count(c => c.Status == "klaar") is > 0 and var ok ? $", {ok} verwerkt" : "") +
-                     ". Ze worden vanzelf opnieuw verstuurd; de opname loopt gewoon door.");
+                     ". Ze worden vanzelf opnieuw verstuurd" + (_recording ? "; de opname loopt gewoon door." : "."));
         else if (snap.Pending > 0 && _recording) SetFinal($"In verwerking: {snap.Pending} stuk(ken)");
         UpdateButtons();
     }
@@ -2502,7 +2531,7 @@ public sealed partial class MainWindow : Window
             await SaveWork();
         }
         _player.Dispose();
-        _help?.Close();
+        foreach (var dw in _docWindows.Values.ToList()) dw.Close();
         _timer.Stop();
         if (args.Cancel) Close();
     }

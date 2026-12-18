@@ -38,6 +38,8 @@ public sealed partial class MainWindow
         var every = Math.Max(20, Config.Int("assistant_interval_seconds"));
         AssistHint.Text = _meeting is null
             ? $"Start een vergadering. Daarna leest de assistent ({Assistant.Vendor}, {Assistant.Model}) de live-transcriptie mee."
+            : _meeting is { Live: false }
+                ? "Deze vergadering loopt zonder live-transcriptie (Instellingen of menu Vergaderreeks): de assistent heeft dan niets om mee te lezen."
             : AssistToggle.IsOn
                 ? $"Actief: bij nieuwe tekst hoogstens om de {every} s een suggestie over het laatste onderwerp. De transcriptie gaat naar {Assistant.Company}."
                 : $"Zet de assistent aan om automatisch suggesties te krijgen, of klik Nu vragen. De transcriptie gaat dan naar {Assistant.Company}.";
@@ -47,7 +49,7 @@ public sealed partial class MainWindow
 
     void AssistToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (AssistToggle.IsOn && !Assistant.Available)
+        if (AssistToggle.IsOn && (!Assistant.Available || _meeting is { Live: false }))
         {
             AssistToggle.IsOn = false;
             return;

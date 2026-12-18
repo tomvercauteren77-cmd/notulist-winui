@@ -33,6 +33,9 @@ public static class Config
         ["mic"] = "",
         ["system_audio"] = false,
         ["actions_strict"] = false,               // actiepunten alleen bij een concrete afspraak (optie, standaard uit)
+        ["live_transcription"] = true,            // live-transcriptie tijdens de opname (per reeks aan te passen)
+        ["assistant_on"] = true,                  // assistent meteen aan bij de opname (als er een sleutel is; per reeks)
+        ["guide_shown"] = false,                  // gids "eerste stappen" al eens getoond
         ["own_name"] = "",
         ["output"] = "samenvatting",
         ["use_voices"] = false,

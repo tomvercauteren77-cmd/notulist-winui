@@ -2,7 +2,7 @@
 
 Notulist neemt een vergadering op, maakt er een transcriptie met sprekernamen van en schrijft daarna een samenvatting of een verslag als Word-document. Dat werkt voor vergaderingen in een ruimte (laptop met microfoon op tafel) en voor online vergaderingen (Teams, Zoom, Meet).
 
-Druk op F1 (of klik **?** rechtsboven) om deze handleiding te openen.
+Druk op F1 (of klik **?** rechtsboven) om deze handleiding te openen. Begin je net? Klik dan bovenaan op **Eerste stappen** voor een korte gids.
 
 ## Snel aan de slag
 
@@ -47,6 +47,7 @@ Een reeks is een terugkerende vergadering (bv. *Teamoverleg*, *Kerkraad*). Per r
 - de woordenlijst,
 - de keuze samenvatting of verslag,
 - het **sjabloon** (opbouw en stijl van het verslag),
+- of er live-transcriptie is en of de assistent meteen aan gaat (in het menu **⋯** van de reeks; zonder eigen keuze geldt de instelling),
 - de laatste vergadering.
 
 Kies je een reeks, dan staan het **verslag van de vorige keer** en de **open acties** al klaar. Met de knop **⋯** naast de reeks maak je een nieuwe reeks (die begint met de huidige deelnemers en woordenlijst), hernoem of verwijder je ze, of open je de laatste vergadering. Een reeks wijzigen kan vóór je een vergadering begint, en weer zodra de verwerking klaar is: kies je dan een andere reeks, dan begint meteen een nieuwe vergadering in die reeks (de afgewerkte vind je terug via *Vergadering openen*). Kies *Geen reeks* voor losse vergaderingen.
@@ -72,7 +73,7 @@ Kies je een reeks, dan staan het **verslag van de vorige keer** en de **open act
 - **Agenda**: dubbelklik op het punt dat besproken wordt, of druk **F8** (volgend punt). Je notities krijgen een kopje en het verslag zet alles bij het juiste punt.
 - **Mijn notities**: wat je hier typt, is voor het verslag betrouwbaarder dan de transcriptie. **Alt+T** voegt het tijdstip in.
 - **Pauze** (Ctrl+Shift+P): wat dan gezegd wordt, komt niet in de opname.
-- **Live**: de transcriptie verschijnt per 15 à 30 seconden.
+- **Live**: de transcriptie verschijnt per 15 à 30 seconden. Staat de live-transcriptie uit (Instellingen of per reeks), dan blijft de audio tijdens de vergadering op je computer en verschijnt er geen live-tekst; na **Stoppen en verwerken** wordt alles in één keer uitgeschreven. Dat is goedkoper (de audio gaat maar één keer naar Gemini) en het verslag is even goed. Tijdens de eindverwerking toont het tabblad Live bovenaan dat de live-tekst voorlopig is; daarna dat ze afgesloten is en de definitieve transcriptie in het tabblad Transcriptie staat.
 
 ### AI-assistent
 
@@ -103,7 +104,7 @@ Komt er helemaal geen geluid meer binnen (slaapstand, microfoon uitgetrokken), d
 
 ## Na afloop
 
-- **Stoppen en verwerken** (Ctrl+Shift+S) maakt de transcriptie met sprekernamen en daarna de samenvatting of het verslag. Voor een uur vergadering duurt dat enkele minuten.
+- **Stoppen en verwerken** (Ctrl+Shift+S) maakt de transcriptie met sprekernamen en daarna de samenvatting of het verslag. Voor een uur vergadering duurt dat enkele minuten. Bovenaan zie je hoeveel delen klaar zijn, en hoeveel mislukten (daar komt de live-tekst, met een waarschuwing). Het logboek noteert per vergadering hoeveel aanvragen en minuten audio live en bij de eindverwerking naar Gemini gingen (ook in info.json, *verbruik*).
 - **Maak samenvatting** / **Maak verslag** maakt het andere document, of maakt het opnieuw (bv. na een verbetering van de transcriptie).
 - **Nieuwe vergadering** maakt alles leeg voor de volgende keer; bij een reeks staan dan het nieuwe vorig verslag en de open acties klaar.
 
@@ -162,6 +163,7 @@ Klik rechtsboven op het tandwiel of druk **Ctrl+,**. Wijzigingen gelden pas na *
 | Opname | Je voorkeursmicrofoon, of computergeluid standaard mee opgenomen wordt, *Jouw naam*, en na hoeveel seconden stilte Notulist waarschuwt. |
 | Taal | De taal van de vergadering (Nederlands Vlaanderen of Nederland, Engels, Frans, Duits of meertalig) en de taal van de samenvatting, het verslag en de acties. De transcriptie blijft altijd in de gesproken taal. |
 | Samenvatting en verslag | Gemini, Claude of ChatGPT als schrijver, het Claude- en ChatGPT-model en hoe grondig ze nadenken, en de Gemini-modellen voor de transcriptie en het verslag. Een nieuwer model kun je zelf intypen. Met *Actiepunten alleen bij een concrete afspraak of opdracht* (standaard uit) worden ideeën, wensen en "we zouden eens moeten" geen actiepunt. |
+| Tijdens de opname | *Live-transcriptie* en *Assistent meteen aan* (allebei standaard aan). Dit geldt voor losse vergaderingen en voor reeksen zonder eigen keuze; per reeks pas je het aan in het menu **⋯** van de reeks. |
 | Assistent | Het model van de assistent: Claude (standaard Sonnet, snel) of ChatGPT (bv. gpt-6.2-sol). Met alleen een OpenAI-sleutel gebruikt de assistent vanzelf ChatGPT en hoe vaak hij hoogstens een suggestie geeft. |
 | Opslag en netwerk | De map voor je vergaderingen en hoe lang de verwerking zonder internet wacht. |
 

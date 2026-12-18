@@ -178,6 +178,14 @@ public sealed partial class MainWindow
         panel.Children.Add(strictActions);
         Hint("Aan: het verslag en de lijst met acties nemen alleen op wat iemand echt op zich nam of toegewezen kreeg; ideeën, wensen en \"we zouden eens moeten\" worden geen actiepunt. Uit (standaard): alle toezeggingen en voorstellen tot actie, ook kleine.");
 
+        Section("Tijdens de opname");
+        var liveOn = new CheckBox { Content = "Live-transcriptie", IsChecked = Config.Bool("live_transcription") };
+        var assistOn = new CheckBox { Content = "Assistent meteen aan (met een Anthropic- of OpenAI-sleutel)", IsChecked = Config.Bool("assistant_on") };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(liveOn, "SetLiveOn");
+        panel.Children.Add(liveOn);
+        panel.Children.Add(assistOn);
+        Hint("Geldt voor losse vergaderingen en voor reeksen zonder eigen keuze (menu Vergaderreeks). Zonder live-transcriptie blijft de audio tijdens de vergadering op deze computer en gaat ze pas na Stoppen en verwerken één keer naar Gemini: goedkoper, maar dan geen live-tekst en geen assistent tijdens de opname. Verslag en transcriptie zijn even goed.");
+
         Section("Assistent (Claude of ChatGPT)");
         Hint("Tabblad Assistent, met een Anthropic- of OpenAI-sleutel: het gekozen model (Claude of ChatGPT) leest de live-transcriptie mee en doet suggesties over het laatste onderwerp.");
         var assistModel = Model("Model van de assistent", "assistant_model", [.. ClaudeModels, .. OpenAIModels]);
@@ -242,6 +250,8 @@ public sealed partial class MainWindow
         if (micBox.SelectedItem is string mic) SetIf("mic", mic, "microfoon");
         SetIf("system_audio", sysCheck.IsChecked == true, "computergeluid");
         SetIf("actions_strict", strictActions.IsChecked == true, "actiepunten alleen bij een concrete afspraak");
+        SetIf("live_transcription", liveOn.IsChecked == true, "live-transcriptie");
+        SetIf("assistant_on", assistOn.IsChecked == true, "assistent meteen aan");
         SetIf("own_name", ownBox.Text.Trim(), "jouw naam");
         if (!double.IsNaN(silence.Value)) SetIf("silence_warn_seconds", (int)Math.Clamp(silence.Value, 10, 600), "stiltewaarschuwing");
         if (langBox.SelectedItem is Language.Option lo) SetIf("language", lo.Code, "taal van de vergadering");

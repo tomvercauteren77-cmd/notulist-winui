@@ -35,6 +35,7 @@
   <ItemGroup>
     <Content Include="Assets\notulist.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Help.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Starten.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\proefzin.wav" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
