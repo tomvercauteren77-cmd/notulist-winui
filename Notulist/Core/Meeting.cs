@@ -478,7 +478,7 @@ public class Meeting
                 if (!_chunks.TryGetValue(seq, out c) || c.Status is "klaar" or "bezig" or "stil") continue;
                 // na de opname verwerkt de eindtranscriptie alle audio: geen extra live-aanvragen meer (minder belasting
                 // en kosten). Loopt ze nog, dan wacht het stuk; mislukt ze, dan wordt het daarna alsnog verwerkt (noodtekst).
-                if (State != "opname" && _final.Status == "bezig") { defer = true; c.Error = "wacht tot de eindtranscriptie klaar is"; }
+                if (State != "opname" && (_final.Status == "bezig" || _redo)) { defer = true; c.Error = "wacht tot de eindtranscriptie klaar is"; }
                 else if (State != "opname" && File.Exists(TranscriptPath)) { skip = true; c.Status = "klaar"; c.Error = null; SaveChunk(c); }
                 else c.Status = "bezig";
                 _version++;
@@ -500,7 +500,7 @@ public class Meeting
                                             labels: voices.Count > 0 || tags != null, channels: tags, ownName: OwnName),
                     thinking: 0, timeoutSec: 45, maxTokens: 1024, attempts: 2, ct: _life.Token).GetAwaiter().GetResult();
                 // tegen de gemeten spraak nakijken: leeg bij spraak = mislukt; leeg of veel tekst bij bijna geen spraak = stilte
-                var (chk, kind, why) = Util.CheckTranscript(text, c.Speech);
+                var (chk, kind, why, _) = Util.CheckTranscript(text, c.Speech);
                 if (kind == "leeg") throw new AiException(why!);
                 if (why != null) Log.Write($"live #{seq}: {kind} ({why})");
                 lock (_lock)
@@ -796,10 +796,12 @@ public class Meeting
                     // tegen de gemeten spraak nakijken: een leeg antwoord bij spraak is een mislukking; leeg of veel tekst bij
                     // bijna geen spraak is stilte (een lange stilte na de laatste spreker is geen ontbrekend stuk)
                     var speech = g.All(c => c.Speech >= 0) ? g.Sum(c => c.Speech) : -1;
-                    var (chk, ck, why) = Util.CheckTranscript(t, speech);
+                    var (chk, ck, why, gone) = Util.CheckTranscript(t, speech);
                     if (ck == "leeg") throw new AiException("leeg antwoord voor een deel met spraak");
                     if (why != null) Log.Write($"eindtranscriptie {Util.FmtT(g[0].Start)}: {ck} ({why})");
-                    txt = ck is "stil" or "weggelaten" ? chk : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
+                    // weggelaten tekst blijft zichtbaar als citaat (regels met ">" gaan niet mee naar het verslag)
+                    txt = ck == "weggelaten" ? chk + "\n> *Weggelaten, vermoedelijk verzonnen (bijna geen spraak gemeten):* " + gone!.Replace("\n", " / ")
+                        : ck == "stil" ? chk : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
                     if (ck != "ok") kind = ck;
                     if (finish == "MAX_TOKENS") kind = "afgekapt";
                 }
@@ -853,7 +855,7 @@ public class Meeting
         // tekst die de AI bij bijna-stilte gaf, is weggelaten: zichtbaar voor de lezer, maar niet in de opdracht voor het verslag
         if (parts.Where(x => x.Kind == "weggelaten").ToList() is { Count: > 0 } gone)
             md.Append($"*Stilte: tekst van de AI weggelaten bij {string.Join(", ", gone.Select(x => $"{Util.FmtT(x.Start)}–{Util.FmtT(x.End)}"))} " +
-                      "(er werd bijna geen spraak gemeten). Beluister die stukken bij twijfel.*\n\n");
+                      "(er werd bijna geen spraak gemeten; de tekst staat als citaat bij dat deel). Beluister die stukken bij twijfel.*\n\n");
         foreach (var (start, end, txt, kind) in parts)
         {
             md.Append($"**[{Util.FmtT(start)}]**{kind switch { "live" => "  *(live-tekst)*", "afgekapt" => "  *(afgekapt)*", "verdacht" => "  *(onzeker)*", _ => "" }}\n\n");
@@ -865,6 +867,15 @@ public class Meeting
         // atomair: een half geschreven transcriptie.md (crash, schijf vol) zou anders nooit opnieuw gemaakt worden
         Util.WriteAtomic(TranscriptPath, md.ToString());
         Outputs["transcriptie"] = TranscriptPath;
+        // live-stukken die nog wachtten, zijn niet meer nodig: de eindtranscriptie heeft ze (niet later als "fout" tonen)
+        lock (_lock)
+            foreach (var w in _chunks.Values.Where(x => x.Status == "wachtrij" && !x.Silent))
+            {
+                w.Status = "klaar";
+                w.Error = null;
+                SaveChunk(w);
+                _version++;
+            }
     }
 
     public string TranscriptPath => Path.Combine(Dir, "transcriptie.md");
@@ -899,12 +910,19 @@ public class Meeting
         Regex.Replace(md, $@"^{Regex.Escape(from)}:(?=[ \t])", to.Trim() + ":", RegexOptions.Multiline);
 
     /// <summary>De eindtranscriptie opnieuw laten maken (bv. na het aanpassen van de deelnemers of de woordenlijst).</summary>
+    volatile bool _redo;      // opnieuw transcriberen begint: live-stukken wachten (de oude transcriptie is al weg)
+
     public void RedoTranscript()
     {
         if (Busy || AudioDeleted != null) return;
-        if (File.Exists(TranscriptPath)) File.Move(TranscriptPath, Path.Combine(Dir, "transcriptie.vorige.md"), true);
-        Outputs.Remove("transcriptie");
-        Finalize(null);
+        _redo = true;
+        try
+        {
+            if (File.Exists(TranscriptPath)) File.Move(TranscriptPath, Path.Combine(Dir, "transcriptie.vorige.md"), true);
+            Outputs.Remove("transcriptie");
+            Finalize(null);           // zet de eindverwerking meteen op "bezig"
+        }
+        finally { _redo = false; }
     }
 
     async Task Document(string kind)
@@ -1105,7 +1123,7 @@ public class Meeting
             var tags = Path.ChangeExtension(wav, ".kanaal.txt");
             if (File.Exists(tags)) c.Tags = File.ReadAllText(tags).Trim();
             if (c.Status == "bezig") c.Status = "wachtrij";
-            if (!resume && c.Status == "wachtrij") c.Status = "fout";
+            if (!resume && c.Status == "wachtrij") c.Status = hasFinal ? "klaar" : "fout";   // met een eindtranscriptie niet meer nodig
             if (c.Status == "fout" && c.Error is null) c.Error = "niet verwerkt";
             m._chunks[seq] = c;
             if (!metaOk && !hasFinal) m.SaveChunk(c);         // hersteld: volgende keer gewoon leesbaar

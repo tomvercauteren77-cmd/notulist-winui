@@ -46,6 +46,10 @@ Aanleiding: een praktijktest met een USB-speakerphone, een afgespeeld fragment e
   ze, dan worden de wachtende stukken alsnog verwerkt.
 - **Teams-opname (mp4) en mp3/m4a/wma/flac zonder ffmpeg**: het geluid wordt met Windows zelf gelezen.
 - Agenda: een leeg "Aanwezig:" met een lege regel ervoor verbergt de genummerde agenda niet meer.
+- Codereview (ChatGPT): weggelaten tekst blijft als citaat in de transcriptie staan en wordt alleen weggelaten bij zo goed
+  als geen spraak (stille sprekers blijven staan, als onzeker); twee korte antwoorden ("ja") gaan mee; een zin in een lus
+  ook op één regel herkend; wachtende live-stukken na de eindtranscriptie niet meer als fout; lange bestanden worden per
+  seconde ingelezen.
 
 ## 2.14.1: bewaren als een bestand even bezet is
 

@@ -1651,9 +1651,8 @@ public sealed partial class MainWindow : Window
         {
             await Task.Run(() =>
             {
-                var pcm = Util.LoadAudioFile(path);
-                for (int i = 0; i < pcm.Length; i += Util.SR * 2)
-                    ch.Push(pcm[i..Math.Min(pcm.Length, i + Util.SR * 2)]);
+                // per seconde doorgeven: ook een opname van uren staat nooit helemaal in het geheugen
+                Util.StreamAudioFile(path, b => ch.Push(b));
                 ch.Flush();
             });
             m.Finalize(kind);

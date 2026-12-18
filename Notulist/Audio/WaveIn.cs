@@ -259,6 +259,7 @@ public sealed class Chunker
     readonly object _lock = new();
     int _len, _total, _seq, _silentRun, _speech;
     int _run, _voiced;          // opeenvolgende luide frames; frames in reeksen van minstens 3 (0,3 s): echte spraak
+    int _short;                 // korte klanken van 0,2 s (een kort "ja"); een klik is 0,1 s
     double _floor = 0.02;
 
     public double Level { get; private set; }
@@ -317,7 +318,7 @@ public sealed class Chunker
         _silentRun = silent ? _silentRun + 1 : 0;
         if (!silent) _speech++;
         // een klik, klop of tik op het toetsenbord is één of twee frames luid; spraak houdt langer aan
-        if (silent) _run = 0;
+        if (silent) { if (_run == 2) _short++; _run = 0; }
         else if (++_run == 3) _voiced += 3;
         else if (_run > 3) _voiced++;
         Level = r;
@@ -335,7 +336,8 @@ public sealed class Chunker
         int seq = _seq++;
         double start = _total / (double)Util.SR;
         // stil = geen enkele aanhoudende klank van 0,3 s (losse geluiden tellen niet); spraak = seconden aanhoudende klank
-        bool silent = _voiced < 3;
+        // (twee korte klanken van 0,2 s, zoals "ja" en "goed", gaan ook mee: de controle van de tekst vangt fouten op)
+        bool silent = _voiced < 3 && _short < 2;
         double speech = _voiced / 10.0;
         string? tags = _anyTag ? _tags.ToString() : null;
         _total += _len;
@@ -344,6 +346,7 @@ public sealed class Chunker
         _len = 0;
         _speech = 0;
         _voiced = 0;
+        _short = 0;
         _run = 0;
         _onChunk(seq, start, pcm, silent, tags, speech);
     }

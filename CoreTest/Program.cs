@@ -1571,17 +1571,35 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
           string.Join(", ", got.Select(c => $"{c.Start:0}s {(c.Silent ? "stil" : "spraak")} {c.Speech:0.0}")) + ")");
 
     // CheckTranscript: leeg, stilte, verzonnen tekst, herhaling
-    var lots = string.Join(" ", Enumerable.Repeat("dit is een zin die niemand heeft uitgesproken", 6));
+    var lots = "Dit is een zin die niemand heeft uitgesproken, want het budget voor volgend jaar werd goedgekeurd en de werkgroep " +
+               "start in januari met een nieuwe nieuwsbrief voor alle vrijwilligers en het secretariaat.";
     Check(Util.CheckTranscript("", 0.3).Kind == "stil" && Util.CheckTranscript("[stilte]", 5).Kind == "stil" &&
           Util.CheckTranscript("", 6).Kind == "leeg" && Util.CheckTranscript("", -1).Kind == "leeg",
           "CheckTranscript: leeg bij stilte = stil, leeg bij spraak (of niet gemeten) = mislukt");
     var hall = Util.CheckTranscript("An: " + lots, 0.4);
-    Check(hall.Kind == "weggelaten" && !hall.Text.Contains("niemand"), "CheckTranscript: veel tekst bij bijna geen spraak wordt weggelaten: " + hall.Text);
+    Check(hall.Kind == "weggelaten" && !hall.Text.Contains("niemand") && hall.Dropped?.Contains("niemand") == true, "CheckTranscript: veel tekst bij bijna geen spraak wordt weggelaten: " + hall.Text);
     Check(Util.CheckTranscript("An: " + lots, 3).Kind == "verdacht" && Util.CheckTranscript("An: " + lots, 20).Kind == "ok" &&
           Util.CheckTranscript("An: " + lots, -1).Kind == "ok", "CheckTranscript: te veel woorden voor de gemeten spraak = onzeker; genoeg spraak = in orde");
     var loop = Util.CheckTranscript("An: we gaan nu verder met het volgende punt\nAn: we gaan nu verder met het volgende punt\n" +
                                     "An: we gaan nu verder met het volgende punt\nAn: we gaan nu verder met het volgende punt\nBen: ja.", 20);
     Check(loop.Kind == "verdacht" && loop.Text.Split('\n').Length == 3 && loop.Text.EndsWith("Ben: ja."), "CheckTranscript: een zin in een lus wordt ingekort: " + loop.Why);
+    // tweede codereview 2.15.0: stille maar echte spraak niet weggooien; een lus op één regel; korte antwoorden
+    var quietTalk = Util.CheckTranscript("Ben: " + string.Join(" ", Enumerable.Repeat("we bespreken het budget voor volgend jaar", 4)), 0.8);
+    Check(quietTalk.Kind == "verdacht" && quietTalk.Text.Contains("budget"), "CheckTranscript: stille spreker (0,8 s gemeten, veel tekst) blijft staan, als onzeker: " + quietTalk.Kind);
+    var oneLine = Util.CheckTranscript("An: We gaan nu verder met het volgende punt. We gaan nu verder met het volgende punt. " +
+                                       "We gaan nu verder met het volgende punt. We gaan nu verder met het volgende punt. Goed.", 20);
+    Check(oneLine.Kind == "verdacht" && System.Text.RegularExpressions.Regex.Matches(oneLine.Text, "volgende punt").Count == 2 && oneLine.Text.EndsWith("Goed."),
+          "CheckTranscript: een zin in een lus op één regel wordt ingekort: " + oneLine.Text);
+    Check(Util.CheckTranscript("An: Ja.", 0.0).Kind == "ok" && Util.CheckTranscript("An: [onverstaanbaar]", 0.4).Kind == "ok",
+          "CheckTranscript: een kort antwoord of [onverstaanbaar] bij weinig spraak is in orde");
+    var shortGot = new List<bool>();
+    var shortCh = new Chunker((_, _, _, sil, _, _) => shortGot.Add(sil), 5, 10);
+    byte[] Blip(int frames) => Talk(frames / 10.0);
+    foreach (var part in new[] { Hush(2), Blip(2), Hush(2), Blip(2), Hush(4),           // stuk 1: twee keer "ja" (0,2 s)
+                                 Hush(2), Blip(1), Hush(3), Blip(2), Hush(3) })       // stuk 2: een klik en een klop
+        for (int i = 0; i < part.Length; i += 3200) shortCh.Push(part[i..Math.Min(part.Length, i + 3200)]);
+    shortCh.Flush();
+    Check(shortGot.Count >= 2 && !shortGot[0] && shortGot[1], "Chunker: twee korte antwoorden gaan mee, een klik en een klop niet (" + string.Join(", ", shortGot) + ")");
 
     // eindtranscriptie: een deel met bijna alleen stilte geeft geen 'onvolledig'; verzonnen tekst in stilte wordt weggelaten
     Config.Set("final_group_seconds", 1);
@@ -1609,8 +1627,8 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     var smd = sm.TranscriptMarkdown();
     Check(sm.Snapshot().Final.Progress == "Klaar" && !smd.Contains(Meeting.IncompleteMark) && sm.TranscriptWarning() is null,
           "Eindtranscriptie: lange stilte na de laatste spreker is geen ontbrekend stuk (" + sm.Snapshot().Final.Progress + ")");
-    Check(smd.Contains("[stilte]") && smd.Contains("*Stilte: tekst van de AI weggelaten bij 00:13") && !smd.Contains("niemand") &&
-          !sm.TranscriptText().Contains("weggelaten"), "Eindtranscriptie: verzonnen tekst in stilte weggelaten en gemeld, niet in de opdracht voor het verslag");
+    Check(smd.Contains("[stilte]") && smd.Contains("*Stilte: tekst van de AI weggelaten bij 00:13") && smd.Contains("> *Weggelaten, vermoedelijk verzonnen") &&
+          smd.Contains("niemand") && !sm.TranscriptText().Contains("niemand") && !sm.TranscriptText().Contains("weggelaten"), "Eindtranscriptie: verzonnen tekst in stilte weggelaten en gemeld, niet in de opdracht voor het verslag");
 
     // PT04: onvolledige transcriptie, dan geslaagd opnieuw transcriberen: de waarschuwing verdwijnt ook uit het nieuwe verslag
     bool failSecond = true;
@@ -1659,6 +1677,9 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
           $"Na het stoppen: alleen de eindtranscriptie stuurt aanvragen ({string.Join(", ", models.GroupBy(x => x).Select(g => g.Key + "×" + g.Count()))})");
     Gemini.FakeResponse = null;
     lm2.Close();
+    var lm2o = Meeting.Open(lm2.Dir);
+    Check(lm2o.Snapshot().Chunks.All(c => c.Status == "klaar"), "Heropenen na de eindtranscriptie: geen live-stukken als fout (" + string.Join(", ", lm2o.Snapshot().Chunks.Select(c => c.Status)) + ")");
+    lm2o.Close();
     Config.Set("live_model", Config.Default("live_model")!);
     Config.Set("final_model", Config.Default("final_model")!);
     Config.Set("final_group_seconds", Config.Default("final_group_seconds")!);

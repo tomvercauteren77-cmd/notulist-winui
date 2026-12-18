@@ -230,15 +230,36 @@ public static partial class Util
         return Math.Sqrt(sum / n) / 32768.0;
     }
 
-    /// <summary>WAV inlezen; mp3/m4a/… via ffmpeg als dat geïnstalleerd is.</summary>
+    /// <summary>Hele audiobestand als 16 kHz mono PCM (voor korte bestanden en tests; lange: <see cref="StreamAudioFile"/>).</summary>
     public static byte[] LoadAudioFile(string path)
     {
+        using var ms = new MemoryStream();
+        StreamAudioFile(path, b => ms.Write(b));
+        return ms.ToArray();
+    }
+
+    /// <summary>
+    /// Geluid uit een audio- of videobestand als 16 kHz mono PCM, per blok van een seconde aan <paramref name="sink"/>:
+    /// ook een opname van uren staat nooit in zijn geheel in het geheugen. Eerst met Media Foundation van Windows
+    /// (wav, mp3, m4a, mp4 zoals een Teams-opname: alleen het geluid, wma, flac); lukt dat niet: wav zelf inlezen,
+    /// anders ffmpeg als dat geïnstalleerd is (bv. ogg).
+    /// </summary>
+    public static void StreamAudioFile(string path, Action<byte[]> sink)
+    {
+        bool started = false;
+        string mfError;
+        try
+        {
+            StreamWithMediaFoundation(path, b => { started = true; sink(b); });
+            return;
+        }
+        catch (Exception e) when (!started) { mfError = e.Message; }
         if (Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
-            return ReadPcmFile(path);
-        // mp3, m4a, mp4 (Teams-opname: alleen het geluid), wma, flac: met Media Foundation van Windows, zonder extra programma
-        string? mfError;
-        try { return LoadWithMediaFoundation(path); }
-        catch (Exception e) { mfError = e.Message; }
+        {
+            var pcm = ReadPcmFile(path);
+            for (int i = 0; i < pcm.Length; i += SR * 2) sink(pcm[i..Math.Min(pcm.Length, i + SR * 2)]);
+            return;
+        }
         var ff = FindOnPath("ffmpeg.exe")
                  ?? throw new InvalidOperationException($"Dit bestand kan Windows niet lezen ({mfError}). Installeer ffmpeg " +
                                                         "(winget install Gyan.FFmpeg) voor andere formaten, zoals ogg.");
@@ -249,25 +270,34 @@ public static partial class Util
         foreach (var a in new[] { "-v", "error", "-i", path, "-ac", "1", "-ar", SR.ToString(), "-f", "s16le", "-" })
             psi.ArgumentList.Add(a);
         using var p = System.Diagnostics.Process.Start(psi)!;
-        using var ms = new MemoryStream();
         var errTask = p.StandardError.ReadToEndAsync();
-        p.StandardOutput.BaseStream.CopyTo(ms);
+        var outp = p.StandardOutput.BaseStream;
+        var buf = new byte[SR * 2];
+        int fill = 0, n;
+        while ((n = outp.Read(buf, fill, buf.Length - fill)) > 0)
+        {
+            fill += n;
+            if (fill == buf.Length) { sink(buf.ToArray()); fill = 0; }
+        }
+        if (fill > 1) sink(buf[..(fill / 2 * 2)]);
         p.WaitForExit();
         if (p.ExitCode != 0) throw new InvalidOperationException("ffmpeg: " + errTask.Result.Trim());
-        return ms.ToArray();
     }
 
-    /// <summary>Geluid uit een audio- of videobestand (16 kHz mono PCM) via Media Foundation; video wordt niet gelezen.</summary>
-    public static byte[] LoadWithMediaFoundation(string path)
+    /// <summary>Geluid via Media Foundation (16 kHz mono PCM), per seconde; video wordt niet gelezen.</summary>
+    static void StreamWithMediaFoundation(string path, Action<byte[]> sink)
     {
         using var reader = new NAudio.Wave.MediaFoundationReader(path);
         using var resampler = new NAudio.Wave.MediaFoundationResampler(reader, new NAudio.Wave.WaveFormat(SR, 16, 1));
-        using var ms = new MemoryStream();
         var buf = new byte[SR * 2];
         int n;
-        while ((n = resampler.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
-        if (ms.Length == 0) throw new InvalidOperationException("geen geluid gevonden");
-        return ms.ToArray();
+        long total = 0;
+        while ((n = resampler.Read(buf, 0, buf.Length)) > 0)
+        {
+            sink(buf[..(n / 2 * 2)]);
+            total += n;
+        }
+        if (total == 0) throw new InvalidOperationException("geen geluid gevonden");
     }
 
     static string? FindOnPath(string exe)
@@ -347,45 +377,54 @@ public static partial class Util
     /// <summary>
     /// Transcriptie nakijken tegen de gemeten spraak (seconden aanhoudende klank, -1 = niet gemeten).
     /// Kind: "ok"; "stil" (leeg of [stilte] bij weinig spraak: geen fout); "leeg" (leeg antwoord terwijl er spraak was:
-    /// mislukt); "weggelaten" (veel tekst bij bijna geen spraak: vermoedelijk verzonnen, tekst vervangen door een
-    /// markering); "verdacht" (meer woorden dan bij de spraak past, of een zin die steeds terugkomt: tekst blijft, met
-    /// waarschuwing). Herhaalde regels (een AI die in een lus schiet) worden tot één ingekort.
+    /// mislukt); "weggelaten" (veel tekst bij zo goed als geen spraak: vermoedelijk verzonnen; de tekst komt in
+    /// Dropped); "verdacht" (meer woorden dan bij de spraak past, of een zin die steeds terugkomt: tekst blijft, met
+    /// waarschuwing). Een zin die vaker dan twee keer terugkomt (een AI in een lus), wordt daarna weggelaten.
     /// </summary>
-    public static (string Text, string Kind, string? Why) CheckTranscript(string text, double speech)
+    public static (string Text, string Kind, string? Why, string? Dropped) CheckTranscript(string text, double speech)
     {
         var t = text.Trim();
         bool known = speech >= 0;
         if (t == "" || Regex.IsMatch(t, @"^\[?stilte\]?\.?$", RegexOptions.IgnoreCase))
             return t == "" && !(known && speech < LittleSpeech)
-                ? ("", "leeg", "leeg antwoord voor een stuk met spraak")
-                : ("[stilte]", "stil", null);
-        // een AI in een lus herhaalt dezelfde regel: na twee keer weglaten
-        var lines = t.Split('\n');
+                ? ("", "leeg", "leeg antwoord voor een stuk met spraak", null)
+                : ("[stilte]", "stil", null, null);
+        // een AI in een lus herhaalt dezelfde zin (op één regel of op meerdere): na twee keer weglaten
         var kept = new List<string>();
         var seen = new Dictionary<string, int>();
         int dropped = 0;
-        foreach (var l in lines)
+        foreach (var l in t.Split('\n'))
         {
-            var key = Regex.Replace(Regex.Replace(l.ToLowerInvariant(), @"^[^:]{1,40}:\s*", ""), @"[^\p{L}\p{N} ]", "").Trim();
-            if (key.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 4 && (seen[key] = seen.GetValueOrDefault(key) + 1) > 2)
+            var lm = Regex.Match(l, @"^([^:\n]{1,40}:\s*)?(.*)$");
+            var label = lm.Groups[1].Value;
+            var sentences = Regex.Split(lm.Groups[2].Value, @"(?<=[.!?…])\s+");
+            var keep = new List<string>();
+            foreach (var s in sentences)
             {
-                dropped++;
-                continue;
+                var key = Regex.Replace(s.ToLowerInvariant(), @"[^\p{L}\p{N} ]", "").Trim();
+                if (key.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 4 && (seen[key] = seen.GetValueOrDefault(key) + 1) > 2)
+                {
+                    dropped++;
+                    continue;
+                }
+                keep.Add(s);
             }
-            kept.Add(l);
+            if (keep.Count > 0 || sentences.All(s => s.Trim() == "")) kept.Add(label + string.Join(" ", keep));
         }
         t = string.Join("\n", kept).Trim();
         // woorden zonder sprekernamen en markeringen ([stilte], [onverstaanbaar])
         var words = Regex.Replace(Regex.Replace(t, @"(?m)^[^:\n]{1,40}:\s*", ""), @"\[[^\]]*\]", " ")
             .Split((char[])[' ', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries).Length;
-        if (known && speech < 1.0 && words > 12)
-            return ("[stilte]", "weggelaten",
-                    $"{words} woorden bij {speech:0.0} s gemeten spraak");
+        // Alleen weglaten als er zo goed als niets te horen was: stille sprekers (ook via de computer of in een stil
+        // ingelezen bestand) meten soms weinig "spraak" terwijl Gemini ze na het versterken wel verstaat. Wat weggelaten
+        // wordt, blijft bewaard (Dropped) zodat de gebruiker het terugvindt.
+        if (known && speech < 0.5 && words > 20)
+            return ("[stilte]", "weggelaten", $"{words} woorden bij {speech:0.0} s gemeten spraak", t);
         if (known && words > 12 + speech * 6)
-            return (t, "verdacht", $"{words} woorden bij {speech:0.0} s gemeten spraak");
+            return (t, "verdacht", $"{words} woorden bij {speech:0.0} s gemeten spraak", null);
         if (dropped > 0)
-            return (t, "verdacht", $"{dropped} herhaalde regel(s) weggelaten");
-        return (t, "ok", null);
+            return (t, "verdacht", $"{dropped} herhaalde zin(nen) weggelaten", null);
+        return (t, "ok", null, null);
     }
 
     /// <summary>
