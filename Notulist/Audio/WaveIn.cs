@@ -261,7 +261,7 @@ public sealed class Chunker
     int _run, _voiced;          // opeenvolgende luide frames; frames in reeksen van minstens 3 (0,3 s): echte spraak
     int _short;                 // korte klanken van 0,2 s (een kort "ja"); een klik is 0,1 s
     double _floor = 0.01;
-    readonly double[] _lvl = new double[30];   // niveau van de laatste 3 s, om gelijkmatige ruis te herkennen
+    readonly double[] _lvl = new double[100];  // niveau van de laatste 10 s, om gelijkmatige ruis te herkennen
     int _lvlN;
 
     public double Level { get; private set; }
@@ -311,14 +311,17 @@ public sealed class Chunker
         return t;
     }
 
-    /// <summary>De laatste 3 s zijn gelijkmatig (weinig verschil tussen stil en luid): ruis, geen spraak.</summary>
+    /// <summary>
+    /// De laatste 10 s zijn gelijkmatig (weinig verschil tussen stil en luid): ruis, geen spraak. Spraak heeft, ook
+    /// gecomprimeerd of eentonig, altijd stillere momenten tussen woorden en lettergrepen.
+    /// </summary>
     bool SteadyNoise()
     {
         if (_lvlN < _lvl.Length) return false;
         var a = (double[])_lvl.Clone();
         Array.Sort(a);
-        double p10 = a[3], p90 = a[26];
-        return p90 < p10 * 1.6 + 0.002;
+        double p10 = a[10], p90 = a[89];
+        return p90 < p10 * 1.4 + 0.002;
     }
 
     void OnFrame(byte[] f, char tag)

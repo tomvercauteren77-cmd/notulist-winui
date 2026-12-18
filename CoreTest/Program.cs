@@ -1639,6 +1639,30 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     var fan = Pcm(180, _ => (short)prnd.Next(-1500, 1500));
     var fanGot = ChunkSilence(Hush(2).Concat(Talk(5)).Concat(fan).ToArray());
     Check(fanGot.Count > 10 && !fanGot[0] && fanGot.TakeLast(5).All(s => s), $"Chunker: gelijkmatig geluid (ventilator) wordt na een tijd stilte ({string.Join("", fanGot.Select(s => s ? "s" : "+"))})");
+    // ronde 7: echte spraak (proefzin zonder stilte ervoor en erna, 40 keer na elkaar, ook sterk gecomprimeerd zoals bij
+    // een speakerphone) blijft spraak; de ruisdetectie mag die niet als gelijkmatig geluid zien
+    var assetDir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (assetDir != null && !File.Exists(Path.Combine(assetDir.FullName, "Notulist", "Assets", "proefzin.wav"))) assetDir = assetDir.Parent;
+    if (assetDir == null) Check(false, "proefzin.wav niet gevonden");
+    else
+    {
+        var zin = Util.ReadPcmFile(Path.Combine(assetDir.FullName, "Notulist", "Assets", "proefzin.wav"));
+        int fz = -1, lz = -1;
+        for (int i = 0; i + 3200 <= zin.Length; i += 3200)
+            if (Util.Rms(zin[i..(i + 3200)]) > 0.02) { if (fz < 0) fz = i; lz = i + 3200; }
+        var core = zin[fz..lz];
+        var talk40 = Enumerable.Repeat(core, 40).SelectMany(x => x).ToArray();
+        var squeezed = new byte[talk40.Length];
+        for (int i = 0; i < talk40.Length / 2; i++)
+        {
+            double v = BitConverter.ToInt16(talk40, i * 2) / 32768.0;
+            BitConverter.GetBytes((short)(Math.Sign(v) * Math.Pow(Math.Abs(v), 0.35) * 16000)).CopyTo(squeezed, i * 2);
+        }
+        var realGot = ChunkSilence(talk40);
+        var sqGot = ChunkSilence(squeezed);
+        Check(realGot.All(s => !s) && sqGot.All(s => !s),
+              $"Chunker: {talk40.Length / 32000.0 / 60:0.0} min echte spraak zonder pauze blijft spraak, ook gecomprimeerd ({realGot.Count(s => s)}+{sqGot.Count(s => s)} stil)");
+    }
     // ronde 3: wav-terugval controleert het formaat
     var sw = typeof(Util).GetMethod("StreamWav", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
     string? WavErr(byte[] bytes)

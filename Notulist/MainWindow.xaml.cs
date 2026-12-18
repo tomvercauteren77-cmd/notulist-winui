@@ -1663,12 +1663,18 @@ public sealed partial class MainWindow : Window
                 SetStatus("Inlezen geannuleerd: er werd intussen iets anders geopend of gestart");
                 return;
             }
-            if (!await LeaveMeeting()) return;
+            if (!await LeaveMeeting())
+            {
+                SetStatus("Inlezen geannuleerd");
+                return;
+            }
             _meeting = null;
             NewMeetingObj(TitleBox.Text.Trim() != "" ? TitleBox.Text : Path.GetFileNameWithoutExtension(path));
             _stopped = true;
             UpdateButtons();
             var (m, ch, kind) = (_meeting!, _chunker!, OutputKind);
+            // intussen een andere vergadering geopend of deze gesloten: inlezen stoppen, zonder foutmelding
+            bool StillCurrent() => ReferenceEquals(_meeting, m) && !m.Closed;
             try
             {
                 await Task.Run(() =>
@@ -1683,14 +1689,24 @@ public sealed partial class MainWindow : Window
                     // per seconde doorgeven: ook een opname van uren staat nooit helemaal in het geheugen
                     Util.StreamPcmFile(pcm, b =>
                     {
-                        if (m.Closed) throw new InvalidOperationException("De vergadering werd intussen gesloten.");
+                        if (m.Closed) throw new OperationCanceledException();
                         ch.Push(b);
                         StopIfUnsaved();
                     });
+                    if (m.Closed) throw new OperationCanceledException();
                     ch.Flush();
                     StopIfUnsaved();
                 });
+                if (!StillCurrent()) throw new OperationCanceledException();
                 m.Finalize(kind);
+            }
+            catch (OperationCanceledException)
+            {
+                // de gebruiker ging naar een andere vergadering: wat ingelezen was, blijft bewaard (de vergadering is al
+                // verlaten en dus veiliggesteld); geen melding over het scherm van de andere vergadering heen
+                try { m.MarkStopped(); } catch (Exception e2) { Log.Write("inlezen: status bewaren: " + e2.Message); }
+                Log.Write("inlezen geannuleerd: vergadering gesloten of vervangen");
+                if (ReferenceEquals(_meeting, m)) SetStatus("Inlezen geannuleerd");
             }
             catch (Exception ex)
             {
