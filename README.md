@@ -39,6 +39,8 @@ aanwezig heft het ook op.
 - Vierde codereview: na een regel "Agenda" winnen losse regels van een lijstje elders; een kop van een hoger niveau
   sluit de agenda af (ook na een gewone regel Agenda); punten als kop van hetzelfde niveau als "## Agenda"; een
   namenlijst stopt bij de lege regel na de namen; PowerPoint-agenda in losse tekstvakken op niveau 2.
+- Vijfde codereview: losse regels direct na "Agenda" blijven de agenda als er verderop een kop of "Bijlagen:"
+  volgt; genummerde bijlagen en namen onder "Bijlagen:" of "Aanwezig:" tellen niet mee.
 - Bevat ook de verbeteringen uit twee codereviews op de agenda (hieronder, 2.13.1 is niet apart uitgebracht).
 
 ## 2.13.1: codereview agenda

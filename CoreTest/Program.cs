@@ -171,6 +171,13 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
         ("Agenda\n### Opening\n### Budget\n### Varia\n\n## Bijlagen\n### Link naar documenten", "Opening | Budget | Varia", "kop van een hoger niveau sluit de agenda af"),
         ("# Notities\n\n## Agenda\n## Opening\n## Budget\n## Varia", "Opening | Budget | Varia", "punten als kop van hetzelfde niveau als Agenda"),
         ("Agenda\nAanwezig:\n\n• Alice\n• Bob\n\n• Opening\n• Budget\n• Varia", "Opening | Budget | Varia", "namenlijst stopt bij de lege regel na de namen"),
+        // vijfde codereview
+        ("Agenda\nOpening\nBudget\nVaria\n\n## Bijlagen\n### Link naar documenten", "Opening | Budget | Varia", "losse regels na Agenda, daarna een kop Bijlagen"),
+        ("Agenda\nOpening\nBudget\nVaria\n\nBijlagen:\n1. Financieel verslag\n2. Presentatie", "Opening | Budget | Varia", "losse regels na Agenda, daarna genummerde bijlagen"),
+        ("Agenda\n1. Opening\n2. Budget\n\nBijlagen:\n1. Financieel verslag\n2. Presentatie", "1. Opening | 2. Budget", "genummerde bijlagen tellen niet"),
+        ("Agenda\nOpening\nBudget\n\nAanwezig:\nAlice\nBob", "Opening | Budget", "namen onder Aanwezig: tellen niet"),
+        ("Vergadering van 4 december\nTeamoverleg\n\nAgenda\nVergadering van 4 december\nIn de grote zaal\n1. Opening\n2. Varia", "1. Opening | 2. Varia", "inleidende regels na Agenda vóór een lijst"),
+        ("Agenda\nAanwezig: Alice, Bob\n1. Opening\n2. Varia", "1. Opening | 2. Varia", "Aanwezig met namen op dezelfde regel"),
     })
     {
         var got = Tree(Parse.AgendaItems(txt));
