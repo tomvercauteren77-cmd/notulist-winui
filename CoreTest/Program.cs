@@ -1135,6 +1135,15 @@ Console.WriteLine("\n5i. Archief");
     Check(race.Series == "ArchiefTest4" && Archive.Read(race.Dir)?.Series == "ArchiefTest4",
           "Reeks hernoemen tijdens een lopende SaveInfo: de nieuwe naam blijft staan");
     Series.Rename("ArchiefTest4", "ArchiefTest");
+    // bewaren terwijl een andere draad het bestand even open heeft (archief leest, virusscanner): kort opnieuw proberen
+    var busyFile = Path.Combine(race.Dir, "info.json");
+    var holder = new FileStream(busyFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+    var release = Task.Run(async () => { await Task.Delay(60); holder.Dispose(); });
+    Exception? busyErr = null;
+    try { race.SaveInfo(); } catch (Exception ex) { busyErr = ex; }
+    await release;
+    Check(busyErr is null && !File.Exists(busyFile + ".tmp") && Archive.Read(race.Dir) is not null,
+          "Bewaren terwijl info.json even door een ander gelezen wordt: lukt na kort wachten");
     race.Close();
 
     // acties met de schrijver die het verslag schreef, ook als de keuze intussen wijzigde

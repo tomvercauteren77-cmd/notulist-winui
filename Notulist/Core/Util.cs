@@ -79,7 +79,7 @@ public static partial class Util
     {
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, text);
-        File.Move(tmp, path, true);
+        MoveReplacing(tmp, path);
     }
 
     /// <summary>Zoals WriteAtomic voor tekst: een half geschreven bestand (schijf vol, crash) staat nooit onder de echte naam.</summary>
@@ -87,7 +87,27 @@ public static partial class Util
     {
         var tmp = path + ".tmp";
         File.WriteAllBytes(tmp, data);
-        File.Move(tmp, path, true);
+        MoveReplacing(tmp, path);
+    }
+
+    /// <summary>Tijdelijk bestand over het echte zetten. Leest een andere draad (archief) of een virusscanner het echte bestand
+    /// net, dan weigert Windows het vervangen even ("access denied"): dan kort opnieuw proberen. Blijft het mislukken
+    /// (alleen-lezen, geen rechten), dan gaat de fout door en blijft het tijdelijke bestand niet achter.</summary>
+    static void MoveReplacing(string tmp, string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { File.Move(tmp, path, true); return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
+            {
+                Thread.Sleep(20 * (attempt + 1));
+            }
+            catch
+            {
+                try { File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
     }
 
     public static string Slug(string s, int max = 60)
