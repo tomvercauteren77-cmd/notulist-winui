@@ -1855,6 +1855,11 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     Meeting.Open(nlo.Dir).Close();
     var meta1 = File.ReadAllText(Path.Combine(nlo.Dir, "stukken", "00001.json"));
     Check(meta1.Contains("\"klaar\"") && meta1.Contains("\"vervangen\""), "Heropenen met eindtranscriptie: herstelde stukstatus wordt bewaard");
+    File.Delete(Path.Combine(nlo.Dir, "stukken", "00002.json"));      // zoals een oude vergadering zonder gegevens per stuk
+    var old = Meeting.Open(nlo.Dir);
+    Check(old.Snapshot().Chunks.First(c => c.Seq == 2).Replaced && File.Exists(Path.Combine(nlo.Dir, "stukken", "00002.json")),
+          "Oude vergadering met eindtranscriptie: stukken zonder gegevens staan in de eindtranscriptie, niet als geen spraak");
+    old.Close();
     // met live: mislukte eindtranscriptie-delen tellen in de voortgang
     Gemini.FakeResponse = (model, _) => model == "eind-nl" ? ("", "SAFETY") : ("An: live.", "STOP");
     Config.Set("final_group_seconds", 6);

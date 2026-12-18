@@ -214,18 +214,19 @@ public static class Gemini
     /// </summary>
     public static async Task<string> Generate(string model, JsonArray parts, double temperature = 0, int? thinking = null,
                                               int timeoutSec = 240, int maxTokens = 8192, int attempts = 4,
-                                              CancellationToken ct = default, bool json = false, string? fake = null) =>
-        (await GenerateFull(model, parts, temperature, thinking, timeoutSec, maxTokens, attempts, ct, json, fake)).Text;
+                                              CancellationToken ct = default, bool json = false, string? fake = null, Action? onRequest = null) =>
+        (await GenerateFull(model, parts, temperature, thinking, timeoutSec, maxTokens, attempts, ct, json, fake, onRequest)).Text;
 
     /// <summary>Als <see cref="Generate"/>, met de finishReason (STOP, MAX_TOKENS, ...).</summary>
     public static async Task<(string Text, string Finish)> GenerateFull(string model, JsonArray parts, double temperature = 0, int? thinking = null,
                                               int timeoutSec = 240, int maxTokens = 8192, int attempts = 4,
-                                              CancellationToken ct = default, bool json = false, string? fake = null)
+                                              CancellationToken ct = default, bool json = false, string? fake = null, Action? onRequest = null)
     {
         var ticket = Breaker.Enter(Service);
         if (Fake)
         {
             Interlocked.Increment(ref Requests);
+            onRequest?.Invoke();
             await Task.Delay(300, ct);
             if (FakeOffline) throw new AiException("Netwerkfout of time-out: (testmodus, offline)", true);
             if (FakeQuota)
@@ -266,6 +267,7 @@ public static class Gemini
             try
             {
                 Interlocked.Increment(ref Requests);
+                onRequest?.Invoke();               // elke echte aanvraag, ook een nieuwe poging (verbruik per fase)
                 using var resp = await Http.SendAsync(req, cts.Token);
                 var txt = await resp.Content.ReadAsStringAsync(cts.Token);
                 if (!resp.IsSuccessStatusCode)

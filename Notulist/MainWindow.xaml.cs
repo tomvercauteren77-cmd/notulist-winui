@@ -1611,11 +1611,22 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Uitleg boven de live-tekst: zonder live-transcriptie, of de eindverwerking heeft het overgenomen.</summary>
-    static string? LiveBanner(Meeting m, Snapshot s) =>
-        s.Final.Status == "klaar" ? "Live-tekst afgesloten: de definitieve transcriptie staat in het tabblad Transcriptie."
-        : s.Final.Status == "bezig" && m.State != "opname" ? "Eindverwerking bezig: de live-tekst hieronder is voorlopig; wat nog ontbreekt, komt in de eindtranscriptie."
-        : !m.Live ? "Opname zonder live-transcriptie: de audio blijft op deze computer en wordt na Stoppen en verwerken in één keer uitgeschreven."
-        : null;
+    static string? LiveBanner(Meeting m, Snapshot s)
+    {
+        var busy = s.Final.Status == "bezig" && m.State != "opname";
+        var done = !busy && FinalOwns(m, s);
+        if (!m.Live)
+            return busy ? "Eindverwerking bezig: de audio wordt nu in één keer uitgeschreven."
+                 : done ? "De transcriptie staat in het tabblad Transcriptie (opgenomen zonder live-transcriptie)."
+                 : "Opname zonder live-transcriptie: de audio blijft op deze computer en wordt na Stoppen en verwerken in één keer uitgeschreven.";
+        return busy ? "Eindverwerking bezig: de live-tekst hieronder is voorlopig; wat nog ontbreekt, komt in de eindtranscriptie."
+             : done ? "Live-tekst afgesloten: de definitieve transcriptie staat in het tabblad Transcriptie."
+             : null;
+    }
+
+    /// <summary>De eindtranscriptie loopt of is er (ook bij een heropende vergadering): live heeft niets meer te doen.</summary>
+    static bool FinalOwns(Meeting m, Snapshot s) =>
+        m.State != "opname" && (s.Final.Status is "bezig" or "klaar" || File.Exists(m.TranscriptPath));
 
     string RecStatus => (_system != null ? "● Opname loopt (microfoon + computergeluid)" : "● Opname loopt") +
                         (_meeting is { Live: false } ? " · zonder live-transcriptie" : "");
@@ -1965,8 +1976,7 @@ public sealed partial class MainWindow : Window
         if (snap.Version == _seenVersion) return;
         _seenVersion = snap.Version;
         var atBottom = LiveScroll.VerticalOffset >= LiveScroll.ScrollableHeight - 40;
-        if (snap.Chunks.Count > 0 || m.AgendaMarks.Count > 0) Render.Live(LiveView, snap.Chunks, m.AgendaMarks, PlayAt, LiveBanner(m, snap),
-                                                                           m.State != "opname" && snap.Final.Status is "bezig" or "klaar");
+        if (snap.Chunks.Count > 0 || m.AgendaMarks.Count > 0) Render.Live(LiveView, snap.Chunks, m.AgendaMarks, PlayAt, LiveBanner(m, snap), FinalOwns(m, snap));
         if (atBottom) LiveScroll.UpdateLayout();
         if (atBottom) LiveScroll.ChangeView(null, LiveScroll.ScrollableHeight, null, true);
         _failed = snap.Chunks.Count(c => c.Status == "fout");
