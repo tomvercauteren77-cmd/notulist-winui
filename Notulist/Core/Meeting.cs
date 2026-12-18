@@ -580,7 +580,7 @@ public class Meeting
                     Prompts.TranscribeParts(wav, Participants, Glossary, voices, Context(seq),
                                             labels: voices.Count > 0 || tags != null, channels: tags, ownName: OwnName),
                     thinking: 0, timeoutSec: (int)Math.Round(_liveTimeout), maxTokens: 1024, attempts: 2, ct: _life.Token,
-                    onRequest: () => { lock (_lock) { _liveCalls++; _liveAudio += c.Dur; } }).GetAwaiter().GetResult();
+                    onRequest: () => { lock (_lock) { _liveCalls++; _liveAudio += c.Dur; } UsageChanged(); }).GetAwaiter().GetResult();
                 // tegen de gemeten spraak nakijken: leeg bij spraak = mislukt; leeg of veel tekst bij bijna geen spraak = stilte
                 var (chk, kind, why, _) = Util.CheckTranscript(text, c.Speech);
                 if (kind == "leeg") throw new AiException(why!);
@@ -743,6 +743,22 @@ public class Meeting
             ["live_aanvragen"] = u.LiveCalls, ["live_audio_min"] = Math.Round(u.LiveAudio / 60, 1),
             ["eind_aanvragen"] = u.FinalCalls, ["eind_audio_min"] = Math.Round(u.FinalAudio / 60, 1),
         };
+    }
+
+    DateTime _usageSaved = DateTime.MinValue;
+    int _usageSavedCalls;
+
+    /// <summary>Verbruik tussendoor bewaren (om de 5 aanvragen of 30 s), zodat het een crash overleeft.</summary>
+    void UsageChanged()
+    {
+        lock (_lock)
+        {
+            var calls = _liveCalls + _finalCalls;
+            if (calls < _usageSavedCalls + 5 && (DateTime.Now - _usageSaved).TotalSeconds < 30) return;
+            _usageSavedCalls = calls;
+            _usageSaved = DateTime.Now;
+        }
+        Task.Run(() => { try { if (!Closed) SaveInfo(); } catch (Exception e) { Log.Write("info.json: " + e.Message); } });
     }
 
     void LogUsage()
@@ -924,7 +940,7 @@ public class Meeting
                     var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
                         Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName),
                         thinking: 1024, timeoutSec: 300, maxTokens: 32000,
-                        onRequest: () => { lock (_lock) { _finalCalls++; _finalAudio += g.Sum(c => c.Dur); } }), "Transcriptie");
+                        onRequest: () => { lock (_lock) { _finalCalls++; _finalAudio += g.Sum(c => c.Dur); } UsageChanged(); }), "Transcriptie");
                     // tegen de gemeten spraak nakijken: een leeg antwoord bij spraak is een mislukking; leeg of veel tekst bij
                     // bijna geen spraak is stilte (een lange stilte na de laatste spreker is geen ontbrekend stuk)
                     var speech = g.All(c => c.Speech >= 0) ? g.Sum(c => c.Speech) : -1;
@@ -1005,7 +1021,7 @@ public class Meeting
         // transcriptie.md toch niet aanvullen; een deel dat ontbreekt, staat met "Let op" bovenaan, met de raad om
         // "Opnieuw transcriberen" te kiezen.
         lock (_lock)
-            foreach (var w in _chunks.Values.Where(x => x.Status is "wachtrij" or "fout" or "opgenomen" && !x.Silent))
+            foreach (var w in _chunks.Values.Where(x => !x.Silent && (x.Status is "wachtrij" or "fout" or "opgenomen" || x.Status == "klaar" && x.Text == "" && !x.Replaced)))
             {
                 ToFinal(w);
                 SaveChunk(w);
@@ -1281,10 +1297,15 @@ public class Meeting
         m._actions = Actions.Load(dir);
         m.StartWorkers();
         if (resume && m.Live)
-            foreach (var c in m._chunks.Values.Where(c => c.Status is "wachtrij" or "fout" && !c.Silent))
+            foreach (var c in m._chunks.Values.Where(c => c.Status is "wachtrij" or "fout" && !c.Silent).ToList())
             {
-                c.Status = "wachtrij";
-                c.Error = null;
+                lock (m._lock)
+                {
+                    var changed = c.Status != "wachtrij" || c.Error != null;
+                    c.Status = "wachtrij";
+                    c.Error = null;
+                    if (changed) m.SaveChunk(c);     // herstel ook op schijf (tweede crash)
+                }
                 m.Enqueue(c.Seq);
             }
         if (!resume && m.State == "opname") m.MarkStopped();

@@ -1787,6 +1787,10 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
         .Where(x => x.Success).Select(x => int.Parse(x.Groups[1].Value)).ToList();
     Check(order.Count == 6 && order[0] == 0 && order[1] == 5 && bm.Snapshot().Chunks.All(c => c.Status == "klaar"),
           "Live achter: eerst het nieuwste stuk, de oudere daarna (volgorde " + string.Join(",", order) + ")");
+    await Task.Delay(500);
+    var bmInfo = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(bm.Dir, "info.json")))!;
+    Check(bmInfo["verbruik"]?["live_aanvragen"]?.GetValue<int>() >= 5,
+          "Verbruik wordt tijdens de opname tussendoor bewaard (overleeft een crash): " + bmInfo["verbruik"]?.ToJsonString());
     bm.Close();
     Gemini.FakeResponse = null;
     foreach (var k in new[] { "live_model", "live_workers", "live_max_lag" }) Config.Set(k, Config.Default(k)!);
