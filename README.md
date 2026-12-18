@@ -26,6 +26,12 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## 2.14.1: bewaren als een bestand even bezet is
+
+- Een bestand bewaren terwijl een ander het net leest (het archief, een virusscanner) liet Windows even weigeren
+  ("Access to the path is denied"); in een achtergrondtaak kon dat de app doen vastlopen. Notulist probeert het nu
+  kort opnieuw. Lukt het na een halve seconde nog niet, dan volgt de gewone foutmelding.
+
 ## Nieuw in 2.14.0: agendapunt hoofd- of subpunt maken
 
 - **Rechtsklik** op een agendapunt: Nu bespreken, Hoofdpunt maken, Subpunt maken (onder het hoofdpunt erboven, met
