@@ -166,6 +166,11 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
         ("## Overzicht\n### Opening\n### Budget\n### Varia", "Opening | Budget | Varia", "kop Overzicht is de titel"),
         ("Agenda\n1. Opening\n2. Budget\n\nAanwezig:\n\n• Alice\n• Bob\n\n3. Varia", "1. Opening | 2. Budget | 3. Varia", "namenlijst na een lege regel"),
         ("Overzicht van de werkgroepen\n1. Opening\n2. Varia", "1. Opening | 2. Varia", "regel die met Overzicht begint is geen agendatitel"),
+        // vierde codereview
+        ("Inleiding\n- geen agendapunt\n\nAgenda\nOpening\nBudget\nVaria", "Opening | Budget | Varia", "losse regels na Agenda winnen van een lijstje erboven"),
+        ("Agenda\n### Opening\n### Budget\n### Varia\n\n## Bijlagen\n### Link naar documenten", "Opening | Budget | Varia", "kop van een hoger niveau sluit de agenda af"),
+        ("# Notities\n\n## Agenda\n## Opening\n## Budget\n## Varia", "Opening | Budget | Varia", "punten als kop van hetzelfde niveau als Agenda"),
+        ("Agenda\nAanwezig:\n\n• Alice\n• Bob\n\n• Opening\n• Budget\n• Varia", "Opening | Budget | Varia", "namenlijst stopt bij de lege regel na de namen"),
     })
     {
         var got = Tree(Parse.AgendaItems(txt));
@@ -180,6 +185,7 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
         ("genummerde-secties.pptx", "01 Status | 02 Status: werkgroep B | 03 Varia"), // ander nummer = geen subpunt
         ("dubbele-status.pptx", "01 Status | 02 Status | 03 Varia"),            // "Status: ..." zonder sectie en zonder nummer: niet toe te wijzen
         ("losse-subpunten.pptx", "Status | > werkgroep A | Beslissingen | Varia"),  // tekstvak met één regel op niveau 2 blijft subpunt
+        ("losse-vakken-niveau2.pptx", "Opening | Budget | Varia"),               // losse tekstvakken met één regel, allemaal op niveau 2
     })
     {
         var got = Tree(Parse.AgendaItems(DocxIO.ReadDocument(Path.Combine(fx, f))));

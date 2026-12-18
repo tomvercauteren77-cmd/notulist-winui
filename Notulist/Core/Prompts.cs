@@ -340,19 +340,32 @@ public static class Parse
         var start = all.FindIndex(IsAgendaContainer);
         var scope = start >= 0 ? all.Skip(start + 1).ToList() : new();
         // is die titel een kop ("## Agenda"), dan stopt de agenda bij de volgende kop van hetzelfde of een hoger niveau
-        if (start >= 0 && Regex.Match(all[start].Trim(), @"^(#{1,4})\s") is { Success: true } hm)
+        static int HeadLevel(string l) => Regex.Match(l.Trim(), @"^(#{1,4})\s") is { Success: true } m ? m.Groups[1].Length : 0;
+        if (start >= 0 && HeadLevel(all[start]) is int h and > 0)
         {
-            var end = scope.FindIndex(l => Regex.Match(l.Trim(), @"^(#{1,4})\s") is { Success: true } m2 && m2.Groups[1].Length <= hm.Groups[1].Length);
+            // volgt meteen een kop van hetzelfde niveau ("## Agenda", "## Opening"), dan zijn dat de punten en stopt de
+            // agenda pas bij een hoger niveau
+            var firstText = scope.FindIndex(l => l.Trim() != "");
+            var sameLevelItems = firstText >= 0 && HeadLevel(scope[firstText]) == h;
+            var end = scope.FindIndex(l => HeadLevel(l) is int lv and > 0 && (sameLevelItems ? lv < h : lv <= h));
             if (end >= 0) scope = scope.Take(end).ToList();
         }
+        if (start >= 0)
+        {
+            // de eerste kop na de titel bepaalt het hoofdniveau; een kop van een hoger niveau ("## Bijlagen") sluit de agenda af
+            var heads = scope.Select(HeadLevel).Where(lv => lv > 0).ToList();
+            if (heads.Count > 0 && scope.FindIndex(l => HeadLevel(l) is int lv and > 0 && lv < heads[0]) is int cut and >= 0)
+                scope = scope.Take(cut).ToList();
+        }
+        IEnumerable<(int, string)> Loose(IEnumerable<string> ls) => ls.Select(l => l.Trim()).Where(l => l != "")
+            .Where(l => !l.StartsWith('>') && !IsAgendaContainer(l) && !Regex.IsMatch(l, @"^(Dia \d+\b|Agendapunten:)")   // achtergrond van een presentatie
+                        && !NamesLabel.IsMatch(l) && !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120)
+            .Select(l => (0, l));
+        // na een duidelijke regel "Agenda" winnen de losse regels daarna van een lijstje elders in het document
         var found = start >= 0 ? ScanAgenda(scope) : new();
+        if (found.Count == 0 && start >= 0) found = Loose(scope).ToList();
         if (found.Count == 0) found = ScanAgenda(all);
-        if (found.Count == 0)
-            found = (start >= 0 ? scope.Select(l => l.Trim()).Where(l => l != "")
-                                : all.Select(l => l.Trim()).Where(l => l != "").Skip(1))
-                .Where(l => !l.StartsWith('>') && !IsAgendaContainer(l) && !Regex.IsMatch(l, @"^(Dia \d+\b|Agendapunten:)")   // achtergrond van een presentatie
-                            && !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120)
-                .Select(l => (0, l)).ToList();
+        if (found.Count == 0) found = Loose(all.Where(l => l.Trim() != "").Skip(1)).ToList();
         var items = new List<AgendaItem>();
         string? parent = null;
         foreach (var (level, t) in found)
@@ -412,6 +425,7 @@ public static class Parse
     }
 
     static readonly Regex AgendaWord = new(@"^(agenda|dagorde|agendapunten|programma)\b|^overzicht:?$", RegexOptions.IgnoreCase);
+    static readonly Regex NamesLabel = new(@"^(aanwezig|afwezig|verontschuldigd|deelnemers|genodigden|bijlagen?)\b", RegexOptions.IgnoreCase);
     static readonly Regex AgendaHead = new(@"^(#{1,4})\s*(\d+(?:\.\d+)*[.)]?\s+.+)$|^(#{2,4})\s+(.+)$");
 
     /// <summary>Titelregel boven de agendapunten: "Agenda", "## Dagorde", "Agendapunten:" (geen opsomming of nummer).</summary>
@@ -439,11 +453,13 @@ public static class Parse
         string? curNum = null;     // nummer van het huidige hoofdpunt ("3" bij "3. Project")
         bool top = false;          // net een hoofdpunt dat geen opsommingsteken is: een opsommingsteken is dan een subpunt
         bool names = false;        // lijst na "Aanwezig:" e.d.
+        int namesSkipped = 0;      // al overgeslagen namen
         bool SubNumber(string item) => Regex.Match(item, @"^(\d+)\.\d+") is { Success: true } n && curNum == n.Groups[1].Value;
         foreach (var line in lines)
         {
             var l = line.Trim();
-            if (l == "") { top = false; blockBase = null; curNum = null; continue; }   // een namenlijst loopt door over lege regels
+            // een namenlijst loopt door over een lege regel vóór de namen, en stopt bij een lege regel erna
+            if (l == "") { top = false; blockBase = null; curNum = null; if (namesSkipped > 0) names = false; continue; }
             if (l.StartsWith('>')) continue;
             var indent = Indent(line);
             if (IsAgendaContainer(line)) { top = false; blockBase = null; curNum = null; names = false; continue; }
@@ -473,7 +489,7 @@ public static class Parse
             }
             else if ((m = Regex.Match(l, @"^(?:[-*]|([•◦▪‣·o]))\s+(.+)$")).Success)
             {
-                if (names) continue;
+                if (names) { namesSkipped++; continue; }
                 glyph = m.Groups[1].Success;
                 item = m.Groups[2].Value;
                 blockBase ??= indent;
@@ -483,7 +499,7 @@ public static class Parse
             {
                 // gewone tekst beëindigt de lijst; na "Aanwezig:" e.d. volgen namen
                 top = false; blockBase = null; curNum = null;
-                names = Regex.IsMatch(l, @"^(aanwezig|afwezig|verontschuldigd|deelnemers|genodigden|bijlagen?)\b", RegexOptions.IgnoreCase);
+                names = NamesLabel.IsMatch(l); namesSkipped = 0;
                 continue;
             }
             item = Regex.Replace(item, "[*_`]", "").Trim();

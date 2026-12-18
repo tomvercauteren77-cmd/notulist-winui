@@ -36,6 +36,9 @@ aanwezig heft het ook op.
   tekstvak met één regel houdt zijn niveau, dubbele punten ("01 Status", "02 Status") krijgen geen geraden subpunten;
   eigen indeling die niet (meer) bij de agenda past wordt genegeerd; menu ook met de menutoets; geen dubbele wijziging
   tegelijk; het verslag maakt van subpunten geen eigen koppen.
+- Vierde codereview: na een regel "Agenda" winnen losse regels van een lijstje elders; een kop van een hoger niveau
+  sluit de agenda af (ook na een gewone regel Agenda); punten als kop van hetzelfde niveau als "## Agenda"; een
+  namenlijst stopt bij de lege regel na de namen; PowerPoint-agenda in losse tekstvakken op niveau 2.
 - Bevat ook de verbeteringen uit twee codereviews op de agenda (hieronder, 2.13.1 is niet apart uitgebracht).
 
 ## 2.13.1: codereview agenda

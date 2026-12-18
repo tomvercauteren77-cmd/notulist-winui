@@ -228,8 +228,13 @@ public static class DocxIO
     {
         var slides = ReadSlides(path);
         // agendadia: de lijnen zonder losse datum (een datumvak naast de punten is geen agendapunt)
-        static List<(int Level, string Text)> AgendaLines(Slide s) =>
-            s.Lines.Where(l => !Regex.IsMatch(l.Text, @"^\(?\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\)?$")).ToList();
+        // (staan de punten in losse tekstvakken met één regel, allemaal op niveau 1, dan is dat laagste niveau het hoofdniveau)
+        static List<(int Level, string Text)> AgendaLines(Slide s)
+        {
+            var ls = s.Lines.Where(l => !Regex.IsMatch(l.Text, @"^\(?\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\)?$")).ToList();
+            if (ls.Count >= 2 && ls.Count(l => l.Level == 0) < 2) { var min = ls.Min(l => l.Level); ls = ls.Select(l => (l.Level - min, l.Text)).ToList(); }
+            return ls;
+        }
         var agenda = slides.FindIndex(s => AgendaTitle.IsMatch(s.Title) && AgendaLines(s).Count(l => l.Level == 0) >= 2);
         var items = new List<(string Text, List<string> Subs)>();
         if (agenda >= 0)

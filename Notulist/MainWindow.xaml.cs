@@ -1368,12 +1368,14 @@ public sealed partial class MainWindow : Window
         var ix = _agendaAll.FindIndex(x => ReferenceEquals(x, a));
         if (Parse.SetAgendaLevel(_agendaAll, ix, level) is not { } upd) return;
         var version = _agendaVersion;
+        var meeting = _meeting;   // de indeling hoort bij deze vergadering (of bij geen, vóór de opname)
         var outline = Parse.AgendaOutline(upd);
         if (!await SetMeetingDoc(AgendaOutlineDoc, outline)) return;
-        if (version != _agendaVersion || !_docs.ContainsKey("agenda"))
+        if (version != _agendaVersion || !ReferenceEquals(meeting, _meeting) || !_docs.ContainsKey("agenda"))
         {
-            // intussen een andere agenda gekozen of gewist: deze indeling hoort er niet bij
-            await SetMeetingDoc(AgendaOutlineDoc, null);
+            // intussen een andere agenda of vergadering: alleen terugdraaien bij dezelfde vergadering (een andere
+            // vergadering heeft haar eigen indeling, en een niet passende indeling wordt bij het lezen genegeerd)
+            if (meeting != null && ReferenceEquals(meeting, _meeting)) await SetMeetingDoc(AgendaOutlineDoc, null);
             return;
         }
         var curIx = _agendaCurrent is int c && c < _agendaShown.Count ? _agendaAll.FindIndex(x => ReferenceEquals(x, _agendaShown[c])) : -1;
