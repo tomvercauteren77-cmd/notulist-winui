@@ -26,7 +26,7 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
-## Volgende versie (nog niet vrijgegeven): praktijktest online vergadering
+## Nieuw in 2.16.0: praktijktest online vergadering
 
 Na een online vergadering van 40 minuten waarin Gemini traag antwoordde (503, 40-90 s per stuk):
 
