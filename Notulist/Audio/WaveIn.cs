@@ -337,6 +337,7 @@ public sealed class Chunker
         double start = _total / (double)Util.SR;
         // stil = geen enkele aanhoudende klank van 0,3 s (losse geluiden tellen niet); spraak = seconden aanhoudende klank
         // (twee korte klanken van 0,2 s, zoals "ja" en "goed", gaan ook mee: de controle van de tekst vangt fouten op)
+        if (_run == 2) _short++;                    // een kort geluid vlak voor de knip telt ook mee
         bool silent = _voiced < 3 && _short < 2;
         double speech = _voiced / 10.0;
         string? tags = _anyTag ? _tags.ToString() : null;

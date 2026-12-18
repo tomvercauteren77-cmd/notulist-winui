@@ -478,7 +478,7 @@ public class Meeting
                 if (!_chunks.TryGetValue(seq, out c) || c.Status is "klaar" or "bezig" or "stil") continue;
                 // na de opname verwerkt de eindtranscriptie alle audio: geen extra live-aanvragen meer (minder belasting
                 // en kosten). Loopt ze nog, dan wacht het stuk; mislukt ze, dan wordt het daarna alsnog verwerkt (noodtekst).
-                if (State != "opname" && (_final.Status == "bezig" || _redo)) { defer = true; c.Error = "wacht tot de eindtranscriptie klaar is"; }
+                if (_final.Status == "bezig" || _redo) { defer = true; c.Error = "wacht tot de eindtranscriptie klaar is"; }
                 else if (State != "opname" && File.Exists(TranscriptPath)) { skip = true; c.Status = "klaar"; c.Error = null; SaveChunk(c); }
                 else c.Status = "bezig";
                 _version++;
@@ -525,6 +525,18 @@ public class Meeting
                     SaveChunk(c);
                 }
                 return;
+            }
+            catch (Exception e) when (State != "opname" && File.Exists(TranscriptPath))
+            {
+                // mislukt, maar de eindtranscriptie is er intussen: dit live-stuk is niet meer nodig (geen "fout")
+                lock (_lock)
+                {
+                    c.Status = "klaar";
+                    c.Error = null;
+                    _version++;
+                    SaveChunk(c);
+                }
+                Log.Write($"live #{seq}: {e.Message} - niet meer nodig, de eindtranscriptie is er al");
             }
             catch (Exception e) when (AiException.IsTransient(e))
             {
@@ -867,9 +879,9 @@ public class Meeting
         // atomair: een half geschreven transcriptie.md (crash, schijf vol) zou anders nooit opnieuw gemaakt worden
         Util.WriteAtomic(TranscriptPath, md.ToString());
         Outputs["transcriptie"] = TranscriptPath;
-        // live-stukken die nog wachtten, zijn niet meer nodig: de eindtranscriptie heeft ze (niet later als "fout" tonen)
+        // live-stukken die nog wachtten of mislukten, zijn niet meer nodig: de eindtranscriptie heeft ze (niet als "fout" tonen)
         lock (_lock)
-            foreach (var w in _chunks.Values.Where(x => x.Status == "wachtrij" && !x.Silent))
+            foreach (var w in _chunks.Values.Where(x => x.Status is "wachtrij" or "fout" && !x.Silent))
             {
                 w.Status = "klaar";
                 w.Error = null;
@@ -1123,7 +1135,8 @@ public class Meeting
             var tags = Path.ChangeExtension(wav, ".kanaal.txt");
             if (File.Exists(tags)) c.Tags = File.ReadAllText(tags).Trim();
             if (c.Status == "bezig") c.Status = "wachtrij";
-            if (!resume && c.Status == "wachtrij") c.Status = hasFinal ? "klaar" : "fout";   // met een eindtranscriptie niet meer nodig
+            if (!resume && hasFinal && c.Status is "wachtrij" or "bezig" or "fout") c.Status = "klaar";  // de eindtranscriptie heeft ze
+            else if (!resume && c.Status == "wachtrij") c.Status = "fout";
             if (c.Status == "fout" && c.Error is null) c.Error = "niet verwerkt";
             m._chunks[seq] = c;
             if (!metaOk && !hasFinal) m.SaveChunk(c);         // hersteld: volgende keer gewoon leesbaar

@@ -1600,6 +1600,29 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
         for (int i = 0; i < part.Length; i += 3200) shortCh.Push(part[i..Math.Min(part.Length, i + 3200)]);
     shortCh.Flush();
     Check(shortGot.Count >= 2 && !shortGot[0] && shortGot[1], "Chunker: twee korte antwoorden gaan mee, een klik en een klop niet (" + string.Join(", ", shortGot) + ")");
+    // codereview 2.15.0 ronde 2: kort geluid vlak voor de knip, afkortingen, import alles-of-niets
+    var endGot = new List<bool>();
+    var endCh = new Chunker((_, _, _, sil, _, _) => endGot.Add(sil), 5, 10);
+    foreach (var part in new[] { Hush(2), Blip(2), Hush(2), Blip(2) })
+        for (int i = 0; i < part.Length; i += 3200) endCh.Push(part[i..Math.Min(part.Length, i + 3200)]);
+    endCh.Flush();
+    Check(endGot.Count == 1 && !endGot[0], "Chunker: een kort antwoord vlak voor het einde telt mee (" + string.Join(", ", endGot) + ")");
+    var abbr = Util.CheckTranscript("An: De vergadering start om 17.30 u. vandaag.\nAn: De vergadering start om 17.30 u. vandaag.\n" +
+                                    "An: De vergadering start om 17.30 u. vandaag.\nBen: Dat is bv. de zaal van o.a. de werkgroep.", 20);
+    Check(abbr.Kind == "verdacht" && abbr.Text.Split('\n').Length == 3 && !abbr.Text.Contains("\nvandaag") &&
+          abbr.Text.EndsWith("Ben: Dat is bv. de zaal van o.a. de werkgroep."), "CheckTranscript: afkortingen en uren breken een zin niet: " + abbr.Text);
+    var junk = Path.Combine(dir, "kapot.mp3");
+    File.WriteAllBytes(junk, Enumerable.Range(0, 50000).Select(i => (byte)(i * 7919 % 251)).ToArray());
+    int junkBlocks = 0;
+    string? junkErr = null;
+    try { Util.StreamAudioFile(junk, _ => junkBlocks++); } catch (Exception ex) { junkErr = ex.Message; }
+    Check(junkErr != null && junkBlocks == 0, "Import: een kapot bestand geeft een fout en levert niets half af (" + junkErr + ")");
+    var wav48 = Path.Combine(dir, "stereo48.wav");
+    using (var w = new NAudio.Wave.WaveFileWriter(wav48, new NAudio.Wave.WaveFormat(48000, 16, 2)))
+        for (int i = 0; i < 48000 * 3; i++) { short v = (short)(8000 * Math.Sin(i * 2 * Math.PI * 440 / 48000)); w.WriteSample(v / 32768f); w.WriteSample(v / 32768f); }
+    long wavBytes = 0;
+    Util.StreamAudioFile(wav48, b => wavBytes += b.Length);
+    Check(Math.Abs(wavBytes / 32000.0 - 3) < 0.1, $"Import: wav 48 kHz stereo per seconde ingelezen ({wavBytes / 32000.0:0.00} s)");
 
     // eindtranscriptie: een deel met bijna alleen stilte geeft geen 'onvolledig'; verzonnen tekst in stilte wordt weggelaten
     Config.Set("final_group_seconds", 1);

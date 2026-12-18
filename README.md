@@ -48,8 +48,9 @@ Aanleiding: een praktijktest met een USB-speakerphone, een afgespeeld fragment e
 - Agenda: een leeg "Aanwezig:" met een lege regel ervoor verbergt de genummerde agenda niet meer.
 - Codereview (ChatGPT): weggelaten tekst blijft als citaat in de transcriptie staan en wordt alleen weggelaten bij zo goed
   als geen spraak (stille sprekers blijven staan, als onzeker); twee korte antwoorden ("ja") gaan mee; een zin in een lus
-  ook op één regel herkend; wachtende live-stukken na de eindtranscriptie niet meer als fout; lange bestanden worden per
-  seconde ingelezen.
+  ook op één regel herkend (afkortingen als "bv." en uren als "17.30 u." breken een zin niet); live-stukken na de
+  eindtranscriptie niet meer als fout; lange bestanden worden per seconde ingelezen, en een bestand dat halverwege
+  stukloopt, laat geen halve vergadering achter.
 
 ## 2.14.1: bewaren als een bestand even bezet is
 

@@ -166,7 +166,13 @@ public static partial class Util
         }
         if (data is null) throw new InvalidDataException("Geen geldig WAV-bestand");
         if (bits != 16) throw new InvalidDataException("Alleen 16-bit WAV wordt ondersteund");
-        var s = new short[data.Length / 2];
+        return ToMono16k(data, data.Length, ch, rate);
+    }
+
+    /// <summary>16-bit PCM (ch kanalen, rate Hz) naar 16 kHz mono.</summary>
+    static byte[] ToMono16k(byte[] data, int count, int ch, int rate)
+    {
+        var s = new short[count / 2];
         Buffer.BlockCopy(data, 0, s, 0, s.Length * 2);
         if (ch > 1)
         {
@@ -242,27 +248,108 @@ public static partial class Util
     /// Geluid uit een audio- of videobestand als 16 kHz mono PCM, per blok van een seconde aan <paramref name="sink"/>:
     /// ook een opname van uren staat nooit in zijn geheel in het geheugen. Eerst met Media Foundation van Windows
     /// (wav, mp3, m4a, mp4 zoals een Teams-opname: alleen het geluid, wma, flac); lukt dat niet: wav zelf inlezen,
-    /// anders ffmpeg als dat geïnstalleerd is (bv. ogg).
+    /// anders ffmpeg als dat geïnstalleerd is (bv. ogg). Elke poging schrijft eerst naar een tijdelijk bestand: pas als
+    /// het hele bestand gelezen is, gaat het naar <paramref name="sink"/>. Een bestand dat halverwege stukloopt, laat
+    /// dus geen halve vergadering achter, en de volgende manier krijgt een eerlijke kans.
     /// </summary>
     public static void StreamAudioFile(string path, Action<byte[]> sink)
     {
-        bool started = false;
-        string mfError;
+        var tmp = Path.Combine(Path.GetTempPath(), $"notulist-import-{Guid.NewGuid():N}.pcm");
         try
         {
-            StreamWithMediaFoundation(path, b => { started = true; sink(b); });
-            return;
+            string? mfError = null;
+            bool ok = TryDecode(tmp, w => StreamWithMediaFoundation(path, w), ref mfError);
+            if (!ok && Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+            {
+                string? wavError = null;
+                ok = TryDecode(tmp, w => StreamWav(path, w), ref wavError);
+                if (!ok) mfError = wavError;
+            }
+            if (!ok)
+            {
+                var ff = FindOnPath("ffmpeg.exe")
+                         ?? throw new InvalidOperationException($"Dit bestand kan Windows niet lezen ({mfError}). Installeer ffmpeg " +
+                                                                "(winget install Gyan.FFmpeg) voor andere formaten, zoals ogg.");
+                string? ffError = null;
+                if (!TryDecode(tmp, w => StreamWithFfmpeg(ff, path, w), ref ffError))
+                    throw new InvalidOperationException(ffError);
+            }
+            using var f = File.OpenRead(tmp);
+            var buf = new byte[SR * 2];
+            int fill, n;
+            do
+            {
+                fill = 0;
+                while (fill < buf.Length && (n = f.Read(buf, fill, buf.Length - fill)) > 0) fill += n;
+                if (fill > 1) sink(buf[..(fill / 2 * 2)]);
+            } while (fill == buf.Length);
         }
-        catch (Exception e) when (!started) { mfError = e.Message; }
-        if (Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+        finally { try { File.Delete(tmp); } catch { } }
+    }
+
+    /// <summary>Eén manier van inlezen naar het tijdelijke bestand; false (met de fout) als ze niet lukt of niets geeft.</summary>
+    static bool TryDecode(string tmp, Action<Action<byte[]>> decode, ref string? error)
+    {
+        try
         {
-            var pcm = ReadPcmFile(path);
-            for (int i = 0; i < pcm.Length; i += SR * 2) sink(pcm[i..Math.Min(pcm.Length, i + SR * 2)]);
-            return;
+            long total = 0;
+            using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+                decode(b => { f.Write(b); total += b.Length; });
+            if (total == 0) throw new InvalidOperationException("geen geluid gevonden");
+            return true;
         }
-        var ff = FindOnPath("ffmpeg.exe")
-                 ?? throw new InvalidOperationException($"Dit bestand kan Windows niet lezen ({mfError}). Installeer ffmpeg " +
-                                                        "(winget install Gyan.FFmpeg) voor andere formaten, zoals ogg.");
+        catch (Exception e)
+        {
+            error = e.Message;
+            return false;
+        }
+    }
+
+    /// <summary>16-bit WAV per seconde lezen en omzetten (als Media Foundation het bestand niet aankan).</summary>
+    static void StreamWav(string path, Action<byte[]> sink)
+    {
+        using var f = File.OpenRead(path);
+        using var r = new BinaryReader(f);
+        f.Position = 12;
+        int ch = 1, rate = SR, bits = 16;
+        while (f.Position + 8 <= f.Length)
+        {
+            var id = System.Text.Encoding.ASCII.GetString(r.ReadBytes(4));
+            long len = r.ReadUInt32();
+            long body = f.Position;
+            if (id == "fmt ")
+            {
+                f.Position = body + 2;
+                ch = r.ReadInt16();
+                rate = r.ReadInt32();
+                f.Position = body + 14;
+                bits = r.ReadInt16();
+            }
+            else if (id == "data")
+            {
+                if (bits != 16) throw new InvalidDataException("Alleen 16-bit WAV wordt ondersteund");
+                if (ch < 1 || rate < 1) throw new InvalidDataException("Geen geldig WAV-bestand");
+                long left = Math.Min(len, f.Length - body);
+                var buf = new byte[rate * ch * 2];            // één seconde
+                while (left > 0)
+                {
+                    int want = (int)Math.Min(buf.Length, left), fill = 0, n;
+                    while (fill < want && (n = f.Read(buf, fill, want - fill)) > 0) fill += n;
+                    if (fill == 0) break;
+                    left -= fill;
+                    fill -= fill % (ch * 2);
+                    if (fill > 0) sink(ToMono16k(buf, fill, ch, rate));
+                }
+                return;
+            }
+            f.Position = body + len + (len & 1);
+        }
+        throw new InvalidDataException("Geen geldig WAV-bestand");
+    }
+
+    /// <summary>Geluid via ffmpeg (16 kHz mono PCM), per seconde.</summary>
+    static void StreamWithFfmpeg(string ff, string path, Action<byte[]> sink)
+    {
         var psi = new System.Diagnostics.ProcessStartInfo(ff)
         {
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
@@ -291,13 +378,7 @@ public static partial class Util
         using var resampler = new NAudio.Wave.MediaFoundationResampler(reader, new NAudio.Wave.WaveFormat(SR, 16, 1));
         var buf = new byte[SR * 2];
         int n;
-        long total = 0;
-        while ((n = resampler.Read(buf, 0, buf.Length)) > 0)
-        {
-            sink(buf[..(n / 2 * 2)]);
-            total += n;
-        }
-        if (total == 0) throw new InvalidOperationException("geen geluid gevonden");
+        while ((n = resampler.Read(buf, 0, buf.Length)) > 0) sink(buf[..(n / 2 * 2)]);
     }
 
     static string? FindOnPath(string exe)
@@ -397,7 +478,8 @@ public static partial class Util
         {
             var lm = Regex.Match(l, @"^([^:\n]{1,40}:\s*)?(.*)$");
             var label = lm.Groups[1].Value;
-            var sentences = Regex.Split(lm.Groups[2].Value, @"(?<=[.!?…])\s+");
+            // alleen splitsen vóór een hoofdletter: "bv. de", "o.a. het", "17.30 u. vandaag" blijven één zin
+            var sentences = Regex.Split(lm.Groups[2].Value, @"(?<=[.!?…]['""»”’)]?)\s+(?=[\p{Lu}""'«“‘(])");
             var keep = new List<string>();
             foreach (var s in sentences)
             {
