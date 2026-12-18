@@ -1835,6 +1835,26 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     Check(!nlo.Live && nlo.Snapshot().Chunks.All(c => c.Status == "klaar" && c.Replaced) && info["verbruik"]?["eind_aanvragen"]?.GetValue<int>() > 0,
           "Heropend: keuze zonder live bewaard, stukken staan in de eindtranscriptie, verbruik in info.json");
     nlo.Close();
+    // review 2.16.0: een stuk in een vergadering zonder live gaat nooit live, ook niet via Opnieuw of geredde audio;
+    // herstel bij het openen komt ook op schijf
+    var nl2 = new Meeting("Zonder live 2", "An", "", null, false) { Live = false };
+    nl2.SaveInfo();
+    nl2.AddChunk(0, 0, Talk(6), false, null, 6.0);
+    nl2.Close();
+    var meta0 = Path.Combine(nl2.Dir, "stukken", "00000.json");
+    File.WriteAllText(meta0, File.ReadAllText(meta0).Replace("\"opgenomen\"", "\"wachtrij\""));
+    nlCalls.Clear();
+    var nl2o = Meeting.Open(nl2.Dir, resume: true);
+    nl2o.Retry(0);
+    await Task.Delay(600);
+    Check(!nl2o.Live && nlCalls.IsEmpty && nl2o.Snapshot().Chunks[0].Status == "opgenomen" && File.ReadAllText(meta0).Contains("\"opgenomen\""),
+          "Zonder live: herstel na een crash stuurt niets live, wachtende stukken worden weer opgenomen (ook op schijf)");
+    nl2o.Close();
+    File.WriteAllText(Path.Combine(nlo.Dir, "stukken", "00001.json"),
+        File.ReadAllText(Path.Combine(nlo.Dir, "stukken", "00001.json")).Replace("\"klaar\"", "\"opgenomen\"").Replace("\"vervangen\": true", "\"vervangen\": false"));
+    Meeting.Open(nlo.Dir).Close();
+    var meta1 = File.ReadAllText(Path.Combine(nlo.Dir, "stukken", "00001.json"));
+    Check(meta1.Contains("\"klaar\"") && meta1.Contains("\"vervangen\""), "Heropenen met eindtranscriptie: herstelde stukstatus wordt bewaard");
     // met live: mislukte eindtranscriptie-delen tellen in de voortgang
     Gemini.FakeResponse = (model, _) => model == "eind-nl" ? ("", "SAFETY") : ("An: live.", "STOP");
     Config.Set("final_group_seconds", 6);

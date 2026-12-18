@@ -83,7 +83,7 @@ public sealed partial class MainWindow
     {
         var m = _meeting;
         if (!ReferenceEquals(m, _assistMeeting)) ResetAssistant(m);
-        if (!AssistToggle.IsOn || _assistBusy || m is null) return;
+        if (!AssistToggle.IsOn || _assistBusy || m is null || !m.Live) return;
         if ((DateTime.Now - _assistLast).TotalSeconds < Math.Max(20, Config.Int("assistant_interval_seconds"))) return;
         var snap = m.Snapshot();
         var text = Assistant.Transcript(snap.Chunks, m.AgendaMarks);

@@ -1497,10 +1497,12 @@ public sealed partial class MainWindow : Window
         SaveActionsNow();
         _meeting = new Meeting(title, ParticipantsText(), NormGlossary(), _docs.ToDictionary(kv => kv.Key, kv => kv.Value.Text),
                                VoicesCheck.IsChecked == true, Series.Current, _actions);
+        // meteen bewaren: na een crash moet herstel weten dat er geen live-transcriptie was
+        _meeting.Live = Series.Bool("live_transcription");
+        _meeting.SaveInfo();
         _actionsSeen = -1;
         _meeting.SetAttendance(PresentList(), AbsentList());
         _meeting.OwnName = OwnNameBox.Text.Trim();
-        _meeting.Live = Series.Bool("live_transcription");
         Log.Write(_meeting.Live ? "live-transcriptie aan" : "zonder live-transcriptie: audio blijft lokaal tot het stoppen");
         foreach (var m in _agendaPending) _meeting.MarkAgenda(m.Seconds, m.Item);
         _agendaPending = new();
@@ -1601,7 +1603,8 @@ public sealed partial class MainWindow : Window
         UpdateButtons();
         SetStatus(RecStatus);
         Tabs.SelectedItem = TabLive;
-        if (_meeting is { } lm && lm.Live && Series.Bool("assistant_on") && Assistant.Available && !AssistToggle.IsOn) AssistToggle.IsOn = true;
+        if (_meeting is { Live: false }) AssistToggle.IsOn = false;          // geen live-tekst: niets om mee te lezen
+        else if (Series.Bool("assistant_on") && Assistant.Available && !AssistToggle.IsOn) AssistToggle.IsOn = true;
         UpdateAssistHint();
         PrepExpander.IsExpanded = false;          // tijdens de vergadering: ruimte voor agenda en notities
         NotesBox.Focus(FocusState.Programmatic);

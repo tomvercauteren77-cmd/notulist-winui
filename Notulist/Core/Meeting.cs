@@ -188,6 +188,14 @@ public class Meeting
     }
 
     /// <summary>Stuk in de live-wachtrij zetten, behalve als de vergadering gesloten is.</summary>
+    /// <summary>Geen live-tekst meer nodig: de eindtranscriptie heeft dit stuk (zonder live-tekst: "vervangen").</summary>
+    static void ToFinal(Chunk c)
+    {
+        c.Status = "klaar";
+        c.Error = null;
+        if (c.Text == "") c.Replaced = true;
+    }
+
     void Enqueue(int seq)
     {
         if (Closed) return;
@@ -431,7 +439,7 @@ public class Meeting
                 Util.WriteAtomic(Path.Combine(dir, $"{u.Seq:00000}.json"), Util.Json(new JsonObject
                 {
                     ["start"] = Math.Round(u.Start, 2), ["duur"] = Math.Round(u.Pcm.Length / 2.0 / Util.SR, 2), ["stil"] = u.Silent,
-                    ["status"] = u.Silent ? "stil" : "wachtrij", ["tekst"] = "", ["spraak"] = Math.Round(u.Speech, 1),
+                    ["status"] = u.Silent ? "stil" : Live ? "wachtrij" : "opgenomen", ["tekst"] = "", ["spraak"] = Math.Round(u.Speech, 1),
                 }));
                 if (u.Tags is { Length: > 0 }) Util.WriteAtomic(Path.Combine(dir, $"{u.Seq:00000}.kanaal.txt"), u.Tags);
             }
@@ -466,6 +474,7 @@ public class Meeting
     {
         lock (_lock)
         {
+            if (!Live) return;                     // zonder live-transcriptie: de eindtranscriptie doet het
             if (!_chunks.TryGetValue(seq, out var c) || c.Status != "fout") return;
             c.Status = "wachtrij";
             c.Error = null;
@@ -528,11 +537,11 @@ public class Meeting
             int lag = Math.Max(1, Config.Int("live_max_lag"));
             lock (_lock)
             {
-                if (!_chunks.TryGetValue(seq, out c) || c.Status is "klaar" or "bezig" or "stil" or "opgenomen") continue;
+                if (!Live || !_chunks.TryGetValue(seq, out c) || c.Status is "klaar" or "bezig" or "stil" or "opgenomen") continue;
                 // na de opname verwerkt de eindtranscriptie alle audio: geen extra live-aanvragen meer (minder belasting
                 // en kosten). Loopt ze nog, dan wacht het stuk; mislukt ze, dan wordt het daarna alsnog verwerkt (noodtekst).
                 if (_final.Status == "bezig" || _redo) { defer = true; c.Error = "wacht tot de eindtranscriptie klaar is"; }
-                else if (State != "opname" && File.Exists(TranscriptPath)) { skip = true; c.Status = "klaar"; c.Error = null; SaveChunk(c); }
+                else if (State != "opname" && File.Exists(TranscriptPath)) { skip = true; ToFinal(c); SaveChunk(c); }
                 // live loopt achter (Gemini traag of overbelast): eerst het nieuwste stuk, zodat de live-tekst en de assistent
                 // bij blijven. Oudere stukken wachten; de eindtranscriptie verwerkt ze toch, en ze komen later nog aan de beurt.
                 else if (State == "opname" && c.Added != default && (DateTime.Now - c.Added).TotalSeconds > lag &&
@@ -573,6 +582,7 @@ public class Meeting
                     c.Text = kind is "stil" or "weggelaten" || chk == "[stilte]" ? "" : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
                     c.Status = "klaar";
                     c.Error = null;
+                    if (c.Text == "" && State != "opname" && File.Exists(TranscriptPath)) c.Replaced = true;   // kwam pas na de eindtranscriptie terug
                     _netDown = null;
                     _quota = false;
                     _version++;
@@ -597,8 +607,7 @@ public class Meeting
                 // mislukt, maar de eindtranscriptie is er intussen: dit live-stuk is niet meer nodig (geen "fout")
                 lock (_lock)
                 {
-                    c.Status = "klaar";
-                    c.Error = null;
+                    ToFinal(c);
                     _version++;
                     SaveChunk(c);
                 }
@@ -801,6 +810,7 @@ public class Meeting
             {
                 Log.Write("eind FOUT: " + e);
                 Progress("fout", "", e.Message.Length > 400 ? e.Message[..400] : e.Message);
+                LogUsage();                          // ook mislukt: wat al naar Gemini ging, telt mee
             }
         });
     }
@@ -896,10 +906,9 @@ public class Meeting
                 try
                 {
                     var tags = TagsOf(g);
-                    lock (_lock) { _finalCalls++; _finalAudio += g.Sum(c => c.Dur); }
-                    var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
+                    var (t, finish) = await WithNetRetry(() => { lock (_lock) { _finalCalls++; _finalAudio += g.Sum(c => c.Dur); } return Gemini.GenerateFull(Config.Str("final_model"),
                         Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName),
-                        thinking: 1024, timeoutSec: 300, maxTokens: 32000), "Transcriptie");
+                        thinking: 1024, timeoutSec: 300, maxTokens: 32000); }, "Transcriptie");
                     // tegen de gemeten spraak nakijken: een leeg antwoord bij spraak is een mislukking; leeg of veel tekst bij
                     // bijna geen spraak is stilte (een lange stilte na de laatste spreker is geen ontbrekend stuk)
                     var speech = g.All(c => c.Speech >= 0) ? g.Sum(c => c.Speech) : -1;
@@ -982,9 +991,7 @@ public class Meeting
         lock (_lock)
             foreach (var w in _chunks.Values.Where(x => x.Status is "wachtrij" or "fout" or "opgenomen" && !x.Silent))
             {
-                w.Status = "klaar";
-                w.Error = null;
-                if (w.Text == "") w.Replaced = true;
+                ToFinal(w);
                 SaveChunk(w);
                 _version++;
             }
@@ -1240,16 +1247,16 @@ public class Meeting
             }
             var tags = Path.ChangeExtension(wav, ".kanaal.txt");
             if (File.Exists(tags)) c.Tags = File.ReadAllText(tags).Trim();
+            // voor de live-achterstand: ongeveer wanneer het stuk binnenkwam (anders telt het nooit als achterstand)
+            c.Added = m.Created.AddSeconds(c.Start + c.Dur);
+            var before = (c.Status, c.Error, c.Replaced);
             if (c.Status == "bezig") c.Status = "wachtrij";
-            if (!resume && hasFinal && !c.Silent && c.Status is "wachtrij" or "bezig" or "fout" or "opgenomen")
-            {
-                c.Status = "klaar";
-                c.Error = null;
-                if (c.Text == "") c.Replaced = true;
-            }  // de eindtranscriptie heeft ze
+            if (!resume && hasFinal && !c.Silent && c.Status is "wachtrij" or "bezig" or "fout" or "opgenomen") ToFinal(c);   // de eindtranscriptie heeft ze
+            else if (!hasFinal && !m.Live && !c.Silent && c.Status is "wachtrij" or "fout") { c.Status = "opgenomen"; c.Error = null; }
             else if (!resume && c.Status == "wachtrij") c.Status = "fout";
             if (c.Status == "fout" && c.Error is null) c.Error = "niet verwerkt";
             m._chunks[seq] = c;
+            if (metaOk && before != (c.Status, c.Error, c.Replaced)) m.SaveChunk(c);   // hersteld: ook op schijf
             if (!metaOk && !hasFinal) m.SaveChunk(c);         // hersteld: volgende keer gewoon leesbaar
             pos = c.Start + c.Dur;
         }
