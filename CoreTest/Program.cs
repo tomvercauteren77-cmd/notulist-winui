@@ -1573,7 +1573,7 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     // CheckTranscript: leeg, stilte, verzonnen tekst, herhaling
     var lots = "Dit is een zin die niemand heeft uitgesproken, want het budget voor volgend jaar werd goedgekeurd en de werkgroep " +
                "start in januari met een nieuwe nieuwsbrief voor alle vrijwilligers en het secretariaat.";
-    Check(Util.CheckTranscript("", 0.3).Kind == "stil" && Util.CheckTranscript("[stilte]", 5).Kind == "stil" &&
+    Check(Util.CheckTranscript("", 0.3).Kind == "stil" && Util.CheckTranscript("[stilte]", 1.5).Kind == "stil" && Util.CheckTranscript("[stilte]", 5).Kind == "verdacht" && Util.CheckTranscript("[stilte]", -1).Kind == "stil" &&
           Util.CheckTranscript("", 6).Kind == "leeg" && Util.CheckTranscript("", -1).Kind == "leeg",
           "CheckTranscript: leeg bij stilte = stil, leeg bij spraak (of niet gemeten) = mislukt");
     var hall = Util.CheckTranscript("An: " + lots, 0.4);
@@ -1623,6 +1623,30 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     long wavBytes = 0;
     Util.StreamAudioFile(wav48, b => wavBytes += b.Length);
     Check(Math.Abs(wavBytes / 32000.0 - 3) < 0.1, $"Import: wav 48 kHz stereo per seconde ingelezen ({wavBytes / 32000.0:0.00} s)");
+    // ronde 3: wav-terugval controleert het formaat
+    var sw = typeof(Util).GetMethod("StreamWav", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+    string? WavErr(byte[] bytes)
+    {
+        var p = Path.Combine(dir, "vreemd.wav");
+        File.WriteAllBytes(p, bytes);
+        try { sw.Invoke(null, new object[] { p, (Action<byte[]>)(_ => { }) }); return null; }
+        catch (System.Reflection.TargetInvocationException ex) { return ex.InnerException!.Message; }
+    }
+    byte[] Riff(params (string Id, byte[] Body)[] chunks)
+    {
+        var ms = new MemoryStream();
+        var bw = new BinaryWriter(ms);
+        bw.Write("RIFF"u8); bw.Write(0); bw.Write("WAVE"u8);
+        foreach (var (id, body) in chunks) { bw.Write(System.Text.Encoding.ASCII.GetBytes(id)); bw.Write(body.Length); bw.Write(body); }
+        return ms.ToArray();
+    }
+    byte[] Fmt(ushort tag, short chs, int hz, short bitsPer) { var b = new byte[16]; BitConverter.GetBytes(tag).CopyTo(b, 0); BitConverter.GetBytes(chs).CopyTo(b, 2);
+        BitConverter.GetBytes(hz).CopyTo(b, 4); BitConverter.GetBytes(bitsPer).CopyTo(b, 14); return b; }
+    var someData = new byte[32000];
+    Check(WavErr(Riff(("data", someData), ("fmt ", Fmt(1, 2, 48000, 16)))) is string e1 && e1.Contains("formaat") &&
+          WavErr(Riff(("fmt ", Fmt(3, 1, 16000, 16)), ("data", someData))) is string e2 && e2.Contains("PCM") &&
+          WavErr(Riff(("fmt ", Fmt(1, 1, 16000, 16)), ("data", someData))) == null,
+          "Wav-terugval: geluidsgegevens vóór het formaat of geen PCM geeft een fout, gewone wav lukt");
 
     // eindtranscriptie: een deel met bijna alleen stilte geeft geen 'onvolledig'; verzonnen tekst in stilte wordt weggelaten
     Config.Set("final_group_seconds", 1);

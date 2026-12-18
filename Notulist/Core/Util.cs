@@ -254,6 +254,7 @@ public static partial class Util
     /// </summary>
     public static void StreamAudioFile(string path, Action<byte[]> sink)
     {
+        CleanImportTemp();
         var tmp = Path.Combine(Path.GetTempPath(), $"notulist-import-{Guid.NewGuid():N}.pcm");
         try
         {
@@ -294,15 +295,38 @@ public static partial class Util
         {
             long total = 0;
             using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write))
-                decode(b => { f.Write(b); total += b.Length; });
+                decode(b =>
+                {
+                    try { f.Write(b); }
+                    catch (IOException e) { throw new TempWriteException(e); }
+                    total += b.Length;
+                });
             if (total == 0) throw new InvalidOperationException("geen geluid gevonden");
             return true;
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not TempWriteException && e.InnerException is not TempWriteException)
         {
             error = e.Message;
             return false;
         }
+        catch (Exception e)
+        {
+            var io = (e as TempWriteException ?? (TempWriteException)e.InnerException!).InnerException!;
+            throw new InvalidOperationException($"Te weinig ruimte voor het tijdelijke bestand in {Path.GetDirectoryName(tmp)}: {io.Message}");
+        }
+    }
+
+    sealed class TempWriteException(IOException e) : Exception(e.Message, e);
+
+    /// <summary>Tijdelijke importbestanden van een vorige keer (crash, stroom weg) opruimen.</summary>
+    static void CleanImportTemp()
+    {
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(Path.GetTempPath(), "notulist-import-*.pcm"))
+                if (File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddHours(-12)) try { File.Delete(f); } catch { }
+        }
+        catch { }
     }
 
     /// <summary>16-bit WAV per seconde lezen en omzetten (als Media Foundation het bestand niet aankan).</summary>
@@ -310,8 +334,9 @@ public static partial class Util
     {
         using var f = File.OpenRead(path);
         using var r = new BinaryReader(f);
-        f.Position = 12;
-        int ch = 1, rate = SR, bits = 16;
+        if (System.Text.Encoding.ASCII.GetString(r.ReadBytes(12)) is var head && (!head.StartsWith("RIFF") || head[8..] != "WAVE"))
+            throw new InvalidDataException("Geen geldig WAV-bestand");
+        int ch = 0, rate = 0, bits = 0, tag = 0;
         while (f.Position + 8 <= f.Length)
         {
             var id = System.Text.Encoding.ASCII.GetString(r.ReadBytes(4));
@@ -319,14 +344,17 @@ public static partial class Util
             long body = f.Position;
             if (id == "fmt ")
             {
-                f.Position = body + 2;
+                tag = r.ReadUInt16();
                 ch = r.ReadInt16();
                 rate = r.ReadInt32();
                 f.Position = body + 14;
                 bits = r.ReadInt16();
+                if (tag == 0xFFFE && len >= 40) { f.Position = body + 24; tag = r.ReadUInt16(); }   // WAVE_FORMAT_EXTENSIBLE: subformaat
             }
             else if (id == "data")
             {
+                if (ch == 0) throw new InvalidDataException("WAV-bestand zonder formaat vóór de geluidsgegevens");
+                if (tag != 1) throw new InvalidDataException("Alleen gewone (PCM) WAV wordt ondersteund");
                 if (bits != 16) throw new InvalidDataException("Alleen 16-bit WAV wordt ondersteund");
                 if (ch < 1 || rate < 1) throw new InvalidDataException("Geen geldig WAV-bestand");
                 long left = Math.Min(len, f.Length - body);
@@ -466,9 +494,14 @@ public static partial class Util
     {
         var t = text.Trim();
         bool known = speech >= 0;
-        if (t == "" || Regex.IsMatch(t, @"^\[?stilte\]?\.?$", RegexOptions.IgnoreCase))
-            return t == "" && !(known && speech < LittleSpeech)
-                ? ("", "leeg", "leeg antwoord voor een stuk met spraak", null)
+        if (t == "")
+            return known && speech < LittleSpeech
+                ? ("[stilte]", "stil", null, null)
+                : ("", "leeg", "leeg antwoord voor een stuk met spraak", null);
+        if (Regex.IsMatch(t, @"^\[?stilte\]?\.?$", RegexOptions.IgnoreCase))
+            // "stilte" terwijl er duidelijk spraak gemeten werd: niet stil aanvaarden, maar laten nakijken
+            return known && speech >= LittleSpeech
+                ? ("[stilte]", "verdacht", $"[stilte] bij {speech:0.0} s gemeten spraak", null)
                 : ("[stilte]", "stil", null, null);
         // een AI in een lus herhaalt dezelfde zin (op één regel of op meerdere): na twee keer weglaten
         var kept = new List<string>();

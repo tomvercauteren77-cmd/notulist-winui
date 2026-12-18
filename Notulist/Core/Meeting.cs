@@ -75,6 +75,9 @@ public class Meeting
     string? _diskError;
     int _unsavedN;            // = _unsaved.Count, maar leesbaar onder _lock
 
+    /// <summary>Aantal stukken audio dat nog niet op schijf staat (0 = alles bewaard).</summary>
+    public int UnsavedCount { get { lock (_lock) return _unsavedN; } }
+
     // Alle vergaderingen in het geheugen, ook een gesloten die op de achtergrond nog een verslag afwerkt: een reeks hernoemen
     // moet ook hun reeksnaam aanpassen, anders schrijft hun volgende SaveInfo de oude naam terug.
     static readonly List<WeakReference<Meeting>> Instances = new();
@@ -505,7 +508,7 @@ public class Meeting
                 if (why != null) Log.Write($"live #{seq}: {kind} ({why})");
                 lock (_lock)
                 {
-                    c.Text = kind is "stil" or "weggelaten" ? "" : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
+                    c.Text = kind is "stil" or "weggelaten" || chk == "[stilte]" ? "" : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
                     c.Status = "klaar";
                     c.Error = null;
                     _netDown = null;
@@ -813,7 +816,7 @@ public class Meeting
                     if (why != null) Log.Write($"eindtranscriptie {Util.FmtT(g[0].Start)}: {ck} ({why})");
                     // weggelaten tekst blijft zichtbaar als citaat (regels met ">" gaan niet mee naar het verslag)
                     txt = ck == "weggelaten" ? chk + "\n> *Weggelaten, vermoedelijk verzonnen (bijna geen spraak gemeten):* " + gone!.Replace("\n", " / ")
-                        : ck == "stil" ? chk : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
+                        : ck == "stil" || chk == "[stilte]" ? chk : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
                     if (ck != "ok") kind = ck;
                     if (finish == "MAX_TOKENS") kind = "afgekapt";
                 }
@@ -879,9 +882,12 @@ public class Meeting
         // atomair: een half geschreven transcriptie.md (crash, schijf vol) zou anders nooit opnieuw gemaakt worden
         Util.WriteAtomic(TranscriptPath, md.ToString());
         Outputs["transcriptie"] = TranscriptPath;
-        // live-stukken die nog wachtten of mislukten, zijn niet meer nodig: de eindtranscriptie heeft ze (niet als "fout" tonen)
+        // live-stukken die nog wachtten of mislukten, zijn niet meer nodig: de eindtranscriptie heeft ze (niet als "fout"
+        // tonen). Behalve in een deel dat de eindtranscriptie niet kon maken: daar blijven ze zichtbaar en opnieuw te proberen.
+        var failed = parts.Where(p => p.Kind is "ontbreekt" or "live").ToList();
         lock (_lock)
-            foreach (var w in _chunks.Values.Where(x => x.Status is "wachtrij" or "fout" && !x.Silent))
+            foreach (var w in _chunks.Values.Where(x => (x.Status is "wachtrij" || x.Status is "fout" && !failed.Any(p => x.Start >= p.Start - 0.05 && x.Start < p.End))
+                                                     && !x.Silent))
             {
                 w.Status = "klaar";
                 w.Error = null;
@@ -1135,7 +1141,7 @@ public class Meeting
             var tags = Path.ChangeExtension(wav, ".kanaal.txt");
             if (File.Exists(tags)) c.Tags = File.ReadAllText(tags).Trim();
             if (c.Status == "bezig") c.Status = "wachtrij";
-            if (!resume && hasFinal && c.Status is "wachtrij" or "bezig" or "fout") c.Status = "klaar";  // de eindtranscriptie heeft ze
+            if (!resume && hasFinal && c.Status is "wachtrij" or "bezig") { c.Status = "klaar"; c.Error = null; }  // de eindtranscriptie heeft ze
             else if (!resume && c.Status == "wachtrij") c.Status = "fout";
             if (c.Status == "fout" && c.Error is null) c.Error = "niet verwerkt";
             m._chunks[seq] = c;

@@ -1652,7 +1652,14 @@ public sealed partial class MainWindow : Window
             await Task.Run(() =>
             {
                 // per seconde doorgeven: ook een opname van uren staat nooit helemaal in het geheugen
-                Util.StreamAudioFile(path, b => ch.Push(b));
+                Util.StreamAudioFile(path, b =>
+                {
+                    ch.Push(b);
+                    // bij het inlezen niet alles in het geheugen opsparen als de map van de vergadering niet beschrijfbaar is
+                    if (m.UnsavedCount > 0)
+                        throw new InvalidOperationException("De audio kan niet in de map van de vergadering bewaard worden " +
+                                                            "(schijf vol of map onbereikbaar). Het inlezen is gestopt.");
+                });
                 ch.Flush();
             });
             m.Finalize(kind);
