@@ -59,7 +59,7 @@ Kies je een reeks, dan staan het **verslag van de vorige keer** en de **open act
   - **Uit de lijst verwijderen**.
 - **Woordenlijst**: namen, systemen, vakjargon, één per regel. Notulist schrijft ze precies zo, ook als ze anders klinken. Dit maakt het grootste verschil in kwaliteit.
 - **Documenten**:
-  - **Agenda**: de agendapunten verschijnen links en het verslag volgt ze.
+  - **Agenda**: de agendapunten verschijnen links en het verslag volgt ze. Word, tekst of **PowerPoint (.pptx)**: heeft de presentatie een dia *Agenda* (of *Dagorde*, *Programma*), dan zijn de hoofdpunten daarvan de agendapunten; anders is elke diatitel een punt (de titeldia en verborgen dia's niet). De inhoud van de dia's gaat mee als achtergrond voor het verslag.
   - **Vorig verslag**: de deelnemers worden overgenomen; het verslag neemt de stijl over en geeft de opvolging van de actiepunten.
   - **Sjabloon**: een voorbeeld van hoe het verslag eruit moet zien (koppen, vaste onderdelen); bij een reeks wordt het onthouden.
 - **Na afloop**: *Samenvatting* (kernpunten, beslissingen, acties) of *Verslag* (notulen volgens de agenda). **Geschreven door**: Gemini, Claude of ChatGPT.

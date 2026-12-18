@@ -12,5 +12,6 @@
     <Compile Include="..\Notulist\Audio\*.cs" />
     <PackageReference Include="Anthropic" Version="13.14.0" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <None Include="fixtures\*.pptx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

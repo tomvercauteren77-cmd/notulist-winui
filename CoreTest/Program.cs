@@ -112,6 +112,24 @@ var docx = Path.Combine(dir, "test.docx");
 DocxIO.MarkdownToDocx("# Titel\n\nTekst met **vet** & <tekens>.\n- punt een\n  - sub\n\n| Wie | Wat |\n|---|---|\n| An | iets |", docx, "Test");
 var back = DocxIO.ReadDocument(docx);
 Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && back.Contains("| An | iets |"), "Docx heen en terug:\n" + back);
+// 2b. PowerPoint als agenda (echte presentaties, gemaakt met PowerPoint)
+{
+    var fx = Path.Combine(AppContext.BaseDirectory, "fixtures");
+    var t1 = DocxIO.ReadDocument(Path.Combine(fx, "agenda-dia.pptx"));
+    var a1 = Parse.Agenda(t1);
+    Check(string.Join(" | ", a1) == "Opening | Verslag vorige vergadering | Budget 2027 | Rondvraag"
+          && t1.Contains("• Investeringen") && t1.Contains("Voorstel: 5000 euro") && !t1.Contains("Verborgen dia"),
+          "PowerPoint met agendadia: hoofdpunten zijn de agendapunten, verborgen dia valt weg: " + string.Join(" | ", a1));
+    var t2 = DocxIO.ReadDocument(Path.Combine(fx, "titels.pptx"));
+    var a2 = Parse.Agenda(t2);
+    Check(string.Join(" | ", a2) == "Welkom | Stand van zaken project | Planning" && t2.Contains("Fase 2 – maart"),
+          "PowerPoint zonder agendadia: diatitels (zonder titeldia) zijn de agendapunten, tabellen leesbaar: " + string.Join(" | ", a2));
+    string? oud = null;
+    var ppt = Path.Combine(dir, "oud.ppt");
+    File.WriteAllBytes(ppt, [1, 2, 3]);
+    try { DocxIO.ReadDocument(ppt); } catch (InvalidDataException e) { oud = e.Message; }
+    Check(oud?.Contains(".pptx") == true, "Oud .ppt-bestand: duidelijke melding");
+}
 foreach (var f in args.Skip(1))
 {
     var t = DocxIO.ReadDocument(f);

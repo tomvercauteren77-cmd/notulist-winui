@@ -63,13 +63,17 @@ public static class DocxIO
         }
     }
 
-    /// <summary>Tekst uit .docx (met # koppen, - opsommingen en | tabellen), of .txt/.md als platte tekst.</summary>
+    /// <summary>Tekst uit .docx (met # koppen, - opsommingen en | tabellen), .pptx (zie <see cref="ReadPresentation"/>),
+    /// of .txt/.md als platte tekst.</summary>
     public static string ReadDocument(string path)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext is ".txt" or ".md") return File.ReadAllText(path);
+        if (ext == ".pptx") return ReadPresentation(path);
+        if (ext is ".ppt" or ".pps")
+            throw new InvalidDataException("Oude PowerPoint-bestanden (.ppt) kunnen niet gelezen worden. Sla de presentatie eerst op als .pptx.");
         if (ext != ".docx")
-            throw new InvalidDataException("Alleen Word-bestanden (.docx), .txt of .md. Sla een oud .doc-bestand eerst op als .docx.");
+            throw new InvalidDataException("Alleen Word-bestanden (.docx), PowerPoint (.pptx), .txt of .md. Sla een oud .doc-bestand eerst op als .docx.");
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);   // ook als Word het open heeft
         using var z = new ZipArchive(fs, ZipArchiveMode.Read);
         var entry = z.GetEntry("word/document.xml") ?? throw new InvalidDataException("Geen geldig Word-document");
@@ -79,6 +83,111 @@ public static class DocxIO
         Walk(doc.Root!.Element(W + "body") ?? doc.Root!, outl);
         return Regex.Replace(string.Join("\n", outl), @"\n{3,}", "\n\n").Trim();
     }
+
+    // ------------------------------------------------------------------ PowerPoint
+    static readonly XNamespace PML = "http://schemas.openxmlformats.org/presentationml/2006/main";
+    static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    static readonly XNamespace PR = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+    /// <summary>Eén dia: titel en tekstregels (niveau 0 = hoofdpunt) in de volgorde van de dia.</summary>
+    public record Slide(string Title, List<(int Level, string Text)> Lines);
+
+    /// <summary>Dia's van een .pptx in presentatievolgorde; verborgen dia's vallen weg.</summary>
+    public static List<Slide> ReadSlides(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);   // ook als PowerPoint het open heeft
+        using var z = new ZipArchive(fs, ZipArchiveMode.Read);
+        XDocument Load(string name)
+        {
+            var e = z.GetEntry(name) ?? throw new InvalidDataException("Geen geldige PowerPoint-presentatie (" + name + " ontbreekt)");
+            using var s = e.Open();
+            return XDocument.Load(s);
+        }
+        var pres = Load("ppt/presentation.xml");
+        var rels = Load("ppt/_rels/presentation.xml.rels").Root!.Elements(PR + "Relationship")
+            .ToDictionary(r => (string)r.Attribute("Id")!, r => (string)r.Attribute("Target")!);
+        var slides = new List<Slide>();
+        foreach (var id in pres.Root!.Element(PML + "sldIdLst")?.Elements(PML + "sldId") ?? [])
+        {
+            if (!rels.TryGetValue((string?)id.Attribute(R + "id") ?? "", out var target)) continue;
+            var name = target.StartsWith('/') ? target.TrimStart('/') : "ppt/" + target;
+            var sld = Load(name).Root!;
+            if ((string?)sld.Attribute("show") is "0" or "false") continue;
+            var title = "";
+            var lines = new List<(int, string)>();
+            foreach (var el in sld.Descendants())
+            {
+                if (el.Name == PML + "sp" && el.Element(PML + "txBody") is { } body)
+                {
+                    var ph = (string?)el.Element(PML + "nvSpPr")?.Element(PML + "nvPr")?.Element(PML + "ph")?.Attribute("type");
+                    var paras = body.Elements(A + "p")
+                        .Select(p => ((int?)p.Element(A + "pPr")?.Attribute("lvl") ?? 0, SlidePara(p)))
+                        .Where(x => x.Item2 != "").ToList();
+                    if (ph is "title" or "ctrTitle" && title == "") title = string.Join(" ", paras.Select(x => x.Item2));
+                    else if (ph is not ("sldNum" or "dt" or "ftr" or "hdr")) lines.AddRange(paras);
+                }
+                else if (el.Name == A + "tr")
+                {
+                    var cells = el.Elements(A + "tc").Select(tc => string.Join(" ", tc.Descendants(A + "p").Select(SlidePara)).Trim())
+                        .Where(c => c != "").ToList();
+                    if (cells.Count > 0) lines.Add((0, string.Join(" – ", cells)));
+                }
+            }
+            slides.Add(new Slide(title.Trim(), lines));
+        }
+        if (slides.Count == 0) throw new InvalidDataException("De presentatie bevat geen (zichtbare) dia's.");
+        return slides;
+    }
+
+    static string SlidePara(XElement p)
+    {
+        var sb = new StringBuilder();
+        foreach (var el in p.Elements())
+        {
+            if (el.Name == A + "r" || el.Name == A + "fld") sb.Append(el.Element(A + "t")?.Value);
+            else if (el.Name == A + "br") sb.Append(' ');
+        }
+        return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
+    }
+
+    static readonly Regex AgendaTitle = new(@"^(agenda|dagorde|agendapunten|programma|overzicht)\b", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// PowerPoint als agenda: heeft een dia de titel Agenda (of Dagorde, Programma, ...) met minstens twee hoofdpunten,
+    /// dan zijn die de agendapunten; anders is elke dia met een titel een agendapunt (de titeldia niet). De tekst is zo
+    /// opgebouwd dat <see cref="Parse.Agenda"/> precies die punten vindt ("## " of "- "), en de rest van de dia's als
+    /// achtergrond voor het verslag meekomt ("Dia n:" en "•", die Parse.Agenda overslaat).
+    /// </summary>
+    public static string ReadPresentation(string path)
+    {
+        var slides = ReadSlides(path);
+        var agenda = slides.FindIndex(s => AgendaTitle.IsMatch(s.Title) && s.Lines.Count(l => l.Level == 0) >= 2);
+        var outl = new List<string>();
+        for (int i = 0; i < slides.Count; i++)
+        {
+            var s = slides[i];
+            if (i == agenda)
+            {
+                outl.Add($"Dia {i + 1}: {s.Title}");
+                foreach (var (lvl, t) in s.Lines)
+                    outl.Add(lvl == 0 ? "- " + StripNumber(t) : new string(' ', 2 * lvl) + "• " + t);
+            }
+            else
+            {
+                // titeldia (eerste dia, zonder hoofdpunten) en, met een agendadia, alle andere titels: geen agendapunt
+                var isItem = agenda < 0 && s.Title != "" && !(i == 0 && slides.Count > 1 && s.Lines.Count(l => l.Level == 0) <= 2);
+                if (isItem) outl.Add("## " + s.Title);
+                else outl.Add($"Dia {i + 1}" + (s.Title != "" ? ": " + s.Title : ""));
+                foreach (var (lvl, t) in s.Lines) outl.Add(new string(' ', 2 * lvl) + "• " + t);
+            }
+            outl.Add("");
+        }
+        return Regex.Replace(string.Join("\n", outl), @"\n{3,}", "\n\n").Trim();
+    }
+
+    // "1. Opening" en "1) Opening" blijven herkenbaar als genummerd punt; een opsommingsteken valt weg
+    static string StripNumber(string t) => t.TrimStart('•', '·', '-', '–', ' ', '\t');
 
     // ------------------------------------------------------------------ schrijven
     const string Ct = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>""";

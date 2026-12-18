@@ -26,7 +26,14 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
-## Nieuw in 2.11.3: acceptatievoorwaarden
+## Nieuw in 2.12.0: PowerPoint als agenda
+
+- **Agenda uit PowerPoint (.pptx)**: heeft de presentatie een dia *Agenda* (of *Dagorde*, *Programma*), dan worden de
+  hoofdpunten daarvan de agendapunten; anders is elke diatitel een punt (titeldia en verborgen dia's niet). Tabellen
+  en de tekst van de dia's gaan mee als achtergrond voor het verslag. Een oud .ppt-bestand geeft een duidelijke melding.
+- Bevat ook de fixes van 2.11.3 hieronder (die versie is niet apart uitgebracht).
+
+## 2.11.3: acceptatievoorwaarden
 
 - **Gemini**: ook een niet-leeg antwoord zonder geldige afsluitreden telt niet als volledig (R05).
 - **Installatie**: werd een vorige installatie onderbroken (installatiemap al opzij gezet, of nieuwe versie nog niet

@@ -1036,7 +1036,8 @@ public sealed partial class MainWindow : Window
     {
         var kind = (string)((Button)sender).Tag;
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-        foreach (var ext in new[] { ".docx", ".txt", ".md" }) picker.FileTypeFilter.Add(ext);
+        foreach (var ext in kind == "agenda" ? new[] { ".docx", ".pptx", ".txt", ".md" } : new[] { ".docx", ".txt", ".md" })
+            picker.FileTypeFilter.Add(ext);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
         var f = await picker.PickSingleFileAsync();
         if (f != null) await LoadDoc(kind, f.Path);
