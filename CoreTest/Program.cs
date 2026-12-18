@@ -1573,7 +1573,7 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     // CheckTranscript: leeg, stilte, verzonnen tekst, herhaling
     var lots = "Dit is een zin die niemand heeft uitgesproken, want het budget voor volgend jaar werd goedgekeurd en de werkgroep " +
                "start in januari met een nieuwe nieuwsbrief voor alle vrijwilligers en het secretariaat.";
-    Check(Util.CheckTranscript("", 0.3).Kind == "stil" && Util.CheckTranscript("[stilte]", 1.5).Kind == "stil" && Util.CheckTranscript("[stilte]", 5).Kind == "verdacht" && Util.CheckTranscript("[stilte]", -1).Kind == "stil" &&
+    Check(Util.CheckTranscript("", 0.3).Kind == "stil" && Util.CheckTranscript("[stilte]", 1.5).Kind == "stil" && Util.CheckTranscript("[stilte]", 5).Kind == "ruis" && Util.CheckTranscript("[stilte]", -1).Kind == "stil" &&
           Util.CheckTranscript("", 6).Kind == "leeg" && Util.CheckTranscript("", -1).Kind == "leeg",
           "CheckTranscript: leeg bij stilte = stil, leeg bij spraak (of niet gemeten) = mislukt");
     var hall = Util.CheckTranscript("An: " + lots, 0.4);
@@ -1647,6 +1647,9 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
           WavErr(Riff(("fmt ", Fmt(3, 1, 16000, 16)), ("data", someData))) is string e2 && e2.Contains("PCM") &&
           WavErr(Riff(("fmt ", Fmt(1, 1, 16000, 16)), ("data", someData))) == null,
           "Wav-terugval: geluidsgegevens vóór het formaat of geen PCM geeft een fout, gewone wav lukt");
+    Check(WavErr(Riff(("fmt ", new byte[] { 1, 0 }), ("data", someData))) is string e3 && e3.Contains("formaat") &&
+          WavErr(Riff(("fmt ", Fmt(1, 1, 999999999, 16)), ("data", someData))) is string e4 && e4.Contains("geldig") && WavErr(new byte[] { 1, 2, 3 }) != null,
+          "Wav-terugval: te kort formaat, onmogelijke waarden of een te kort bestand geven een fout");
 
     // eindtranscriptie: een deel met bijna alleen stilte geeft geen 'onvolledig'; verzonnen tekst in stilte wordt weggelaten
     Config.Set("final_group_seconds", 1);

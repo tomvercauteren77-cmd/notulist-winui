@@ -329,12 +329,14 @@ public static partial class Util
         catch { }
     }
 
+    static readonly byte[] PcmSubformat = new Guid("00000001-0000-0010-8000-00aa00389b71").ToByteArray();
+
     /// <summary>16-bit WAV per seconde lezen en omzetten (als Media Foundation het bestand niet aankan).</summary>
     static void StreamWav(string path, Action<byte[]> sink)
     {
         using var f = File.OpenRead(path);
         using var r = new BinaryReader(f);
-        if (System.Text.Encoding.ASCII.GetString(r.ReadBytes(12)) is var head && (!head.StartsWith("RIFF") || head[8..] != "WAVE"))
+        if (f.Length < 12 || System.Text.Encoding.ASCII.GetString(r.ReadBytes(12)) is var head && (!head.StartsWith("RIFF") || head[8..] != "WAVE"))
             throw new InvalidDataException("Geen geldig WAV-bestand");
         int ch = 0, rate = 0, bits = 0, tag = 0;
         while (f.Position + 8 <= f.Length)
@@ -344,19 +346,25 @@ public static partial class Util
             long body = f.Position;
             if (id == "fmt ")
             {
+                if (len < 16) throw new InvalidDataException("Geen geldig WAV-formaat");
                 tag = r.ReadUInt16();
                 ch = r.ReadInt16();
                 rate = r.ReadInt32();
                 f.Position = body + 14;
                 bits = r.ReadInt16();
-                if (tag == 0xFFFE && len >= 40) { f.Position = body + 24; tag = r.ReadUInt16(); }   // WAVE_FORMAT_EXTENSIBLE: subformaat
+                if (tag == 0xFFFE)                 // WAVE_FORMAT_EXTENSIBLE: subformaat moet PCM zijn
+                {
+                    if (len < 40) throw new InvalidDataException("Geen geldig WAV-formaat");
+                    f.Position = body + 24;
+                    tag = r.ReadBytes(16).SequenceEqual(PcmSubformat) ? 1 : -1;
+                }
             }
             else if (id == "data")
             {
                 if (ch == 0) throw new InvalidDataException("WAV-bestand zonder formaat vóór de geluidsgegevens");
                 if (tag != 1) throw new InvalidDataException("Alleen gewone (PCM) WAV wordt ondersteund");
                 if (bits != 16) throw new InvalidDataException("Alleen 16-bit WAV wordt ondersteund");
-                if (ch < 1 || rate < 1) throw new InvalidDataException("Geen geldig WAV-bestand");
+                if (ch < 1 || ch > 32 || rate < 4000 || rate > 384000) throw new InvalidDataException("Geen geldig WAV-bestand");
                 long left = Math.Min(len, f.Length - body);
                 var buf = new byte[rate * ch * 2];            // één seconde
                 while (left > 0)
@@ -487,7 +495,7 @@ public static partial class Util
     /// Transcriptie nakijken tegen de gemeten spraak (seconden aanhoudende klank, -1 = niet gemeten).
     /// Kind: "ok"; "stil" (leeg of [stilte] bij weinig spraak: geen fout); "leeg" (leeg antwoord terwijl er spraak was:
     /// mislukt); "weggelaten" (veel tekst bij zo goed als geen spraak: vermoedelijk verzonnen; de tekst komt in
-    /// Dropped); "verdacht" (meer woorden dan bij de spraak past, of een zin die steeds terugkomt: tekst blijft, met
+    /// Dropped); "ruis" ([stilte] bij aanhoudend geluid: gemarkeerd, geen waarschuwing); "verdacht" (meer woorden dan bij de spraak past, of een zin die steeds terugkomt: tekst blijft, met
     /// waarschuwing). Een zin die vaker dan twee keer terugkomt (een AI in een lus), wordt daarna weggelaten.
     /// </summary>
     public static (string Text, string Kind, string? Why, string? Dropped) CheckTranscript(string text, double speech)
@@ -499,9 +507,10 @@ public static partial class Util
                 ? ("[stilte]", "stil", null, null)
                 : ("", "leeg", "leeg antwoord voor een stuk met spraak", null);
         if (Regex.IsMatch(t, @"^\[?stilte\]?\.?$", RegexOptions.IgnoreCase))
-            // "stilte" terwijl er duidelijk spraak gemeten werd: niet stil aanvaarden, maar laten nakijken
+            // "stilte" terwijl er aanhoudend geluid gemeten werd: muziek of ruis, of gemiste spraak. Geen waarschuwing in het
+            // verslag (muziek voor de vergadering is gewoon), wel zichtbaar bij dat deel in de transcriptie
             return known && speech >= LittleSpeech
-                ? ("[stilte]", "verdacht", $"[stilte] bij {speech:0.0} s gemeten spraak", null)
+                ? ("[stilte]", "ruis", $"[stilte] bij {speech:0.0} s gemeten spraak", null)
                 : ("[stilte]", "stil", null, null);
         // een AI in een lus herhaalt dezelfde zin (op één regel of op meerdere): na twee keer weglaten
         var kept = new List<string>();

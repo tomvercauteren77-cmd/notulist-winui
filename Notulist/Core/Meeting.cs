@@ -873,7 +873,7 @@ public class Meeting
                       "(er werd bijna geen spraak gemeten; de tekst staat als citaat bij dat deel). Beluister die stukken bij twijfel.*\n\n");
         foreach (var (start, end, txt, kind) in parts)
         {
-            md.Append($"**[{Util.FmtT(start)}]**{kind switch { "live" => "  *(live-tekst)*", "afgekapt" => "  *(afgekapt)*", "verdacht" => "  *(onzeker)*", _ => "" }}\n\n");
+            md.Append($"**[{Util.FmtT(start)}]**{kind switch { "live" => "  *(live-tekst)*", "afgekapt" => "  *(afgekapt)*", "verdacht" => "  *(onzeker)*", "ruis" => "  *(geen spraak herkend, wel geluid)*", _ => "" }}\n\n");
             if (kind == "ontbreekt")
                 md.Append($"[ontbreekt: {Util.FmtT(start)}–{Util.FmtT(end)} kon niet getranscribeerd worden]\n\n");
             else
@@ -882,12 +882,11 @@ public class Meeting
         // atomair: een half geschreven transcriptie.md (crash, schijf vol) zou anders nooit opnieuw gemaakt worden
         Util.WriteAtomic(TranscriptPath, md.ToString());
         Outputs["transcriptie"] = TranscriptPath;
-        // live-stukken die nog wachtten of mislukten, zijn niet meer nodig: de eindtranscriptie heeft ze (niet als "fout"
-        // tonen). Behalve in een deel dat de eindtranscriptie niet kon maken: daar blijven ze zichtbaar en opnieuw te proberen.
-        var failed = parts.Where(p => p.Kind is "ontbreekt" or "live").ToList();
+        // live-stukken die nog wachtten of mislukten, zijn niet meer nodig: de eindtranscriptie heeft ze. Een live-poging zou
+        // transcriptie.md toch niet aanvullen; een deel dat ontbreekt, staat met "Let op" bovenaan, met de raad om
+        // "Opnieuw transcriberen" te kiezen.
         lock (_lock)
-            foreach (var w in _chunks.Values.Where(x => (x.Status is "wachtrij" || x.Status is "fout" && !failed.Any(p => x.Start >= p.Start - 0.05 && x.Start < p.End))
-                                                     && !x.Silent))
+            foreach (var w in _chunks.Values.Where(x => x.Status is "wachtrij" or "fout" && !x.Silent))
             {
                 w.Status = "klaar";
                 w.Error = null;
