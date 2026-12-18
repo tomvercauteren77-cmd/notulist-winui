@@ -67,7 +67,7 @@ var seqTags = string.Concat(Enumerable.Range(0, 20).Select(_ => cls.Classify(0.0
             + cls.Classify(0.05, 0) + cls.Classify(0.001, 0.08) + cls.Classify(0.01, 0.08) + cls.Classify(0.06, 0.08);
 Check(seqTags.EndsWith("mssb") && seqTags.StartsWith("----"), "Kanaal herkennen (stil/mic/computer/lek/beide): " + seqTags[^4..]);
 string? gotTags = null;
-var tch = new Chunker((_, _, _, _, t) => gotTags = t, 5, 10);
+var tch = new Chunker((_, _, _, _, t, _) => gotTags = t, 5, 10);
 for (int i = 0; i < 12; i++) tch.Push(new byte[3200], i < 6 ? 'm' : 's');
 tch.Flush();
 Check(gotTags == "mmmmmmssssss", "Chunker geeft het kanaal per 100 ms door: " + gotTags);
@@ -669,7 +669,7 @@ Config.Set("network_wait_seconds", 20);
     var tone = Calibration.Tone(440, 1, 0.15);
     Check(Math.Abs(Util.Rms(tone) - 0.15 / Math.Sqrt(2)) < 0.005, $"Testtoon: {Util.Rms(tone):0.000}");
     // drempels doorgegeven aan knippen en kanaalherkenning
-    var chq = new Chunker((_, _, _, _, _) => { }) { MinLevel = quiet.Threshold * quiet.Gain };
+    var chq = new Chunker((_, _, _, _, _, _) => { }) { MinLevel = quiet.Threshold * quiet.Gain };
     var sa = new SystemAudio { MicMin = 0.001, LeakRatio = 0.5 };
     var tags = string.Concat(Enumerable.Range(0, 20).Select(_ => sa.Classify(0.0002, 0))) + sa.Classify(0.003, 0) + sa.Classify(0.03, 0.08);
     Check(chq.MinLevel < quiet.Speech * quiet.Gain * 0.5 && tags.EndsWith("ms"), $"Gekalibreerde drempels in knippen en kanaalherkenning: {tags[^2..]}");
@@ -1536,6 +1536,195 @@ Console.WriteLine("\n12. Updates");
     Check(err?.Contains("downloadadres") == true, "Updater.DownloadAsync: vreemd downloadadres geweigerd");
     ul.Stop();
 }
+
+// 5i. Praktijktest 18/12: stilte, achtergrondgeluid, verzonnen tekst, actiepunten, modellen, meldingen, mp4
+var fakeWas5i = Environment.GetEnvironmentVariable("NOTULIST_FAKE");
+Environment.SetEnvironmentVariable("NOTULIST_FAKE", "1");        // testmodus: geen echte aanvragen (een test hierboven zet ze uit)
+Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen tekst, modellen, meldingen, mp4");
+{
+    var prnd = new Random(42);
+    byte[] Pcm(double seconds, Func<int, short> sample)
+    {
+        var b = new byte[(int)(Util.SR * seconds) * 2];
+        for (int i = 0; i < b.Length / 2; i++) BitConverter.TryWriteBytes(b.AsSpan(i * 2), sample(i));
+        return b;
+    }
+    byte[] Talk(double s) => Pcm(s, _ => (short)prnd.Next(-6000, 6000));
+    byte[] Hush(double s) => Pcm(s, _ => (short)prnd.Next(-30, 30));
+    // stilte met af en toe een klik (100 ms) of klop (200 ms): achtergrondgeluid, geen spraak
+    byte[] HushWithClicks(double s) => Pcm(s, i =>
+    {
+        var t = i % (Util.SR * 7);                       // elke 7 s
+        var loud = t < Util.SR / 10 || (i / (Util.SR * 7)) % 3 == 1 && t < Util.SR / 5;
+        return (short)(loud ? prnd.Next(-9000, 9000) : prnd.Next(-30, 30));
+    });
+    async Task IdleP(Meeting m, int max = 300) { for (int i = 0; i < max && (m.Snapshot().Pending > 0 || m.Busy); i++) await Task.Delay(100); }
+
+    // PT03 regressie: gesproken tekst, gevolgd door een lange stilte met af en toe achtergrondgeluid
+    var got = new List<(double Start, double Dur, bool Silent, double Speech)>();
+    var sch = new Chunker((_, st, p, sil, _, sp) => got.Add((st, p.Length / 2.0 / Util.SR, sil, sp)));
+    var audio = Talk(8).Concat(Hush(2)).Concat(HushWithClicks(150)).ToArray();
+    for (int i = 0; i < audio.Length; i += 3200) sch.Push(audio[i..Math.Min(audio.Length, i + 3200)]);
+    sch.Flush();
+    Check(got.Count >= 5 && !got[0].Silent && got[0].Speech >= 7 && got.Skip(1).All(c => c.Silent && c.Speech < 0.5),
+          "Spraak + lange stilte met klikken: alleen het eerste stuk is spraak (" +
+          string.Join(", ", got.Select(c => $"{c.Start:0}s {(c.Silent ? "stil" : "spraak")} {c.Speech:0.0}")) + ")");
+
+    // CheckTranscript: leeg, stilte, verzonnen tekst, herhaling
+    var lots = string.Join(" ", Enumerable.Repeat("dit is een zin die niemand heeft uitgesproken", 6));
+    Check(Util.CheckTranscript("", 0.3).Kind == "stil" && Util.CheckTranscript("[stilte]", 5).Kind == "stil" &&
+          Util.CheckTranscript("", 6).Kind == "leeg" && Util.CheckTranscript("", -1).Kind == "leeg",
+          "CheckTranscript: leeg bij stilte = stil, leeg bij spraak (of niet gemeten) = mislukt");
+    var hall = Util.CheckTranscript("An: " + lots, 0.4);
+    Check(hall.Kind == "weggelaten" && !hall.Text.Contains("niemand"), "CheckTranscript: veel tekst bij bijna geen spraak wordt weggelaten: " + hall.Text);
+    Check(Util.CheckTranscript("An: " + lots, 3).Kind == "verdacht" && Util.CheckTranscript("An: " + lots, 20).Kind == "ok" &&
+          Util.CheckTranscript("An: " + lots, -1).Kind == "ok", "CheckTranscript: te veel woorden voor de gemeten spraak = onzeker; genoeg spraak = in orde");
+    var loop = Util.CheckTranscript("An: we gaan nu verder met het volgende punt\nAn: we gaan nu verder met het volgende punt\n" +
+                                    "An: we gaan nu verder met het volgende punt\nAn: we gaan nu verder met het volgende punt\nBen: ja.", 20);
+    Check(loop.Kind == "verdacht" && loop.Text.Split('\n').Length == 3 && loop.Text.EndsWith("Ben: ja."), "CheckTranscript: een zin in een lus wordt ingekort: " + loop.Why);
+
+    // eindtranscriptie: een deel met bijna alleen stilte geeft geen 'onvolledig'; verzonnen tekst in stilte wordt weggelaten
+    Config.Set("final_group_seconds", 1);
+    Config.Set("final_workers", 1);
+    static double AudioSeconds(JsonArray parts) =>
+        parts.OfType<JsonObject>().Where(o => o.ContainsKey("inlineData"))
+             .Select(o => (Convert.FromBase64String(o["inlineData"]!["data"]!.GetValue<string>()).Length - 44) / 2.0 / Util.SR).LastOrDefault();
+    Gemini.FakeResponse = (_, parts) => AudioSeconds(parts) switch
+    {
+        0 => null,
+        < 6.5 => ("An: we beginnen met het budget.", "STOP"),     // 6 s spraak
+        < 7.5 => ("", "STOP"),                                    // 7 s bijna stilte: leeg antwoord
+        _ => ("Ben: " + lots, "STOP"),                            // 8 s stilte: verzonnen tekst
+    };
+    var sm = new Meeting("Stilte na spraak", "An\nBen", "", null, false);
+    sm.AddChunk(0, 0, Talk(6), false, null, 6.0);
+    sm.AddChunk(1, 6, Hush(7), false, null, 0.4);
+    sm.AddChunk(2, 13, Hush(8), false, null, 0.3);
+    await IdleP(sm);
+    var live = sm.Snapshot().Chunks;
+    Check(live.All(c => c.Status == "klaar") && live[1].Text == "" && live[2].Text == "" && live[0].Text.Contains("budget"),
+          "Live: stilte zonder fout, verzonnen tekst niet overgenomen (" + string.Join(" | ", live.Select(c => c.Status + ":" + c.Text)) + ")");
+    sm.Finalize(null);
+    await IdleP(sm);
+    var smd = sm.TranscriptMarkdown();
+    Check(sm.Snapshot().Final.Progress == "Klaar" && !smd.Contains(Meeting.IncompleteMark) && sm.TranscriptWarning() is null,
+          "Eindtranscriptie: lange stilte na de laatste spreker is geen ontbrekend stuk (" + sm.Snapshot().Final.Progress + ")");
+    Check(smd.Contains("[stilte]") && smd.Contains("*Stilte: tekst van de AI weggelaten bij 00:13") && !smd.Contains("niemand") &&
+          !sm.TranscriptText().Contains("weggelaten"), "Eindtranscriptie: verzonnen tekst in stilte weggelaten en gemeld, niet in de opdracht voor het verslag");
+
+    // PT04: onvolledige transcriptie, dan geslaagd opnieuw transcriberen: de waarschuwing verdwijnt ook uit het nieuwe verslag
+    bool failSecond = true;
+    Gemini.FakeResponse = (_, parts) => AudioSeconds(parts) switch
+    {
+        0 => null,
+        < 6.5 => ("An: eerste deel over het budget.", "STOP"),
+        _ => failSecond ? ("", "SAFETY") : ("Ben: tweede deel over de planning.", "STOP"),
+    };
+    var rm = new Meeting("Opnieuw transcriberen", "An\nBen", "", null, false);
+    rm.AddChunk(0, 0, Talk(6), false, null, 6.0);
+    rm.AddChunk(1, 6, Talk(7), false, null, 7.0);
+    await IdleP(rm);
+    rm.Finalize("verslag");
+    await IdleP(rm);
+    bool warnedFirst = rm.TranscriptWarning() != null && rm.DocumentText("verslag").Contains("onvolledige transcriptie");
+    failSecond = false;
+    rm.RedoTranscript();
+    await IdleP(rm);
+    rm.MakeDocument("verslag");
+    await IdleP(rm);
+    Check(warnedFirst && rm.TranscriptWarning() is null && !rm.DocumentText("verslag").Contains("onvolledige transcriptie") &&
+          File.Exists(Path.Combine(rm.Dir, "transcriptie.vorige.md")),
+          "Opnieuw transcriberen na een onvolledige transcriptie: nieuw verslag zonder de oude waarschuwing");
+    Gemini.FakeResponse = null;
+    rm.Close();
+    sm.Close();
+
+    // PT05: na het stoppen geen live-aanvragen meer zolang de eindtranscriptie loopt (en daarna niet meer nodig)
+    var calls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+    Gemini.FakeResponse = (model, _) => { calls.Enqueue(model); return null; };
+    Config.Set("live_model", "live-test");
+    Config.Set("final_model", "eind-test");
+    Gemini.FakeOffline = true;
+    var lm2 = new Meeting("Live na stoppen", "An", "", null, false);
+    for (int i = 0; i < 4; i++) lm2.AddChunk(i, i * 6, Talk(6), false, null, 6.0);
+    for (int i = 0; i < 50 && lm2.Snapshot().NetDown is null; i++) await Task.Delay(100);
+    lm2.Finalize(null);                                  // wacht op het netwerk; de live-stukken ook
+    await Task.Delay(400);
+    while (calls.TryDequeue(out _)) { }
+    Gemini.FakeOffline = false;
+    await IdleP(lm2);
+    for (int i = 0; i < 30 && lm2.Snapshot().Pending > 0; i++) await Task.Delay(100);
+    var models = calls.ToList();
+    Check(lm2.Snapshot().Final.Status == "klaar" && models.Contains("eind-test") && !models.Contains("live-test") && lm2.Snapshot().Pending == 0,
+          $"Na het stoppen: alleen de eindtranscriptie stuurt aanvragen ({string.Join(", ", models.GroupBy(x => x).Select(g => g.Key + "×" + g.Count()))})");
+    Gemini.FakeResponse = null;
+    lm2.Close();
+    Config.Set("live_model", Config.Default("live_model")!);
+    Config.Set("final_model", Config.Default("final_model")!);
+    Config.Set("final_group_seconds", Config.Default("final_group_seconds")!);
+    Config.Set("final_workers", Config.Default("final_workers")!);
+
+    // PT02: oorzaak van een tijdelijke fout
+    var c503 = new AiException("HTTP 503 UNAVAILABLE: The model is overloaded due to high demand.", true);
+    var c429 = new AiException("HTTP 429 RESOURCE_EXHAUSTED: rate limit", true);
+    var cto = new AiException("Netwerkfout of time-out: The request was canceled due to the configured HttpClient.Timeout of 45 seconds elapsing.", true);
+    var cnet = new AiException("Netwerkfout of time-out: No such host is known. (generativelanguage.googleapis.com:443)", true);
+    var cq = new AiException("HTTP 402 RESOURCE_EXHAUSTED: credits depleted", true, quota: true);
+    Check(AiException.Cause(c503) == "overbelast" && AiException.Cause(c429) == "te veel" && AiException.Cause(cto) == "time-out" &&
+          AiException.Cause(cnet) == "netwerk" && AiException.Cause(cq) == "quotum" &&
+          AiException.CauseText("overbelast").Contains("overbelast") && AiException.CauseText(null).StartsWith("Geen verbinding"),
+          $"Oorzaak van een tijdelijke fout: {AiException.Cause(c503)}, {AiException.Cause(c429)}, {AiException.Cause(cto)}, {AiException.Cause(cnet)}, {AiException.Cause(cq)}");
+
+    // PT01: modellen voor een nieuwe Google-sleutel
+    Check(Config.Default("final_model")!.ToString() == "gemini-3.8-flash" && Config.Default("summary_model")!.ToString() == "gemini-3.8-flash",
+          "Standaardmodellen eindtranscriptie en verslag: gemini-3.8-flash");
+    var newKey = new HashSet<string> { "gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash" };
+    Check(Health.Replacement("final_model", "gemini-2.5-pro", newKey) == "gemini-3.8-flash" &&
+          Health.Replacement("final_model", "gemini-3.8-flash", newKey) == "gemini-3.7-flash" &&
+          Health.Replacement("live_model", "gemini-3.5-flash", new HashSet<string> { "gemini-3.6-flash" }) == "gemini-3.6-flash" &&
+          Health.Replacement("final_model", "x", new HashSet<string>()) is null,
+          "Vervangmodel: standaard als het werkt, anders het nieuwste beschikbare");
+
+    // actiepunten alleen bij een concrete afspraak: een instelling, standaard uit
+    var am5 = new Meeting("Actieregel", "An", "", null, false);
+    var offRep = Prompts.Report(am5, "An: we zouden eens moeten nadenken over HOAH.");
+    Config.Set("actions_strict", true);
+    var onRep = Prompts.Report(am5, "An: we zouden eens moeten nadenken over HOAH.");
+    var onSum = Prompts.Summary(am5, "An: x");
+    Config.Set("actions_strict", false);
+    Check(!Config.Bool("actions_strict") && !offRep.Contains("Een actiepunt is alleen") && Prompts.Summary(am5, "An: x").Contains("Neem ALLE toezeggingen op") &&
+          onRep.Contains("Een actiepunt is alleen een concrete opdracht of toezegging") && onRep.Contains("Geen actiepunten afgesproken") &&
+          onSum.Contains("Een actiepunt is alleen"),
+          "Instelling actiepunten alleen bij een concrete afspraak: standaard uit, aan = regel in verslag en samenvatting");
+    am5.Close();
+
+    // agenda: leeg "Aanwezig:", lege regel, genummerde agenda
+    var aw = string.Join(" | ", Parse.AgendaItems("Agenda\nAanwezig:\n\n1. Opening\n2. Budget\n3. Varia").Select(x => x.Text));
+    var bl = string.Join(" | ", Parse.AgendaItems("Agenda\n1. Opening\n2. Budget\n\nBijlagen:\n\n1. Financieel verslag\n2. Presentatie").Select(x => x.Text));
+    Check(aw == "1. Opening | 2. Budget | 3. Varia" && bl == "1. Opening | 2. Budget", $"Leeg 'Aanwezig:' verbergt de agenda niet ({aw}); bijlagen blijven weg ({bl})");
+
+    // PT06: geluid uit een mp4-bestand (zonder ffmpeg)
+    var mp4 = Path.Combine(Path.GetTempPath(), "notulist-test-" + Guid.NewGuid().ToString("N") + ".mp4");
+    try
+    {
+        var fmt = new NAudio.Wave.WaveFormat(44100, 16, 2);
+        var tone = new byte[fmt.AverageBytesPerSecond * 3];
+        for (int i = 0; i < tone.Length / 4; i++)
+        {
+            var v = (short)(8000 * Math.Sin(2 * Math.PI * 440 * i / 44100.0));
+            BitConverter.TryWriteBytes(tone.AsSpan(i * 4), v);
+            BitConverter.TryWriteBytes(tone.AsSpan(i * 4 + 2), v);
+        }
+        NAudio.MediaFoundation.MediaFoundationApi.Startup();
+        using (var src = new NAudio.Wave.RawSourceWaveStream(new MemoryStream(tone), fmt))
+            NAudio.Wave.MediaFoundationEncoder.EncodeToAac(src, mp4, 128000);
+        var mp4pcm = Util.LoadAudioFile(mp4);
+        var secs = mp4pcm.Length / 2.0 / Util.SR;
+        Check(secs > 2.8 && secs < 3.3 && Util.Rms(mp4pcm) > 0.05, $"MP4: geluid ingelezen zonder ffmpeg ({secs:0.00} s, 16 kHz mono)");
+    }
+    finally { try { File.Delete(mp4); } catch { } }
+}
+Environment.SetEnvironmentVariable("NOTULIST_FAKE", fakeWas5i);
 
 Console.WriteLine(fails == 0 ? "\nALLES OK" : $"\n{fails} FOUT(EN)");
 return fails;

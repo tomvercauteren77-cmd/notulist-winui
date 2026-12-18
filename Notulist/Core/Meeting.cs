@@ -12,6 +12,7 @@ public class Chunk
     public int Seq;
     public double Start, Dur;
     public bool Silent;
+    public double Speech = -1;                // seconden aanhoudende klank (spraak) volgens de Chunker; -1 = niet gemeten
     public string Status = "wachtrij";       // stil | wachtrij | bezig | klaar | fout
     public string Text = "";
     public string? Error;
@@ -27,7 +28,7 @@ public record FinalState(string Status, string Progress, string? Error);   // id
 /// <param name="DiskError">waarom opgenomen audio niet op schijf raakt (die wacht in het geheugen), of null</param>
 /// <param name="Unsaved">aantal stukken audio dat nog niet op schijf staat</param>
 public record Snapshot(int Version, List<Chunk> Chunks, FinalState Final, int Pending, DateTime? NetDown, int ActionsVersion,
-                       string? DiskError = null, int Unsaved = 0, bool Quota = false);
+                       string? DiskError = null, int Unsaved = 0, bool Quota = false, string? NetCause = null);
 
 /// <summary>
 /// Eén vergadering: live stukken, eindtranscriptie, samenvatting/verslag, acties. Alles in één map, en alles wat nodig
@@ -65,11 +66,12 @@ public class Meeting
     List<ActionItem> _actions = new();
     int _version, _actionsVersion;
     DateTime? _netDown;
+    string? _netCause;        // waarom de AI niet antwoordt (AiException.Cause), voor de melding
     bool _quota;           // de laatste fout was een leeg tegoed of opgebruikt quotum
     FinalState _final = new("idle", "", null);
     // stukken audio die (nog) niet op schijf konden: blijven in het geheugen tot het wel lukt
     readonly object _diskLock = new();
-    readonly List<(int Seq, double Start, byte[] Pcm, bool Silent, string? Tags)> _unsaved = new();
+    readonly List<(int Seq, double Start, byte[] Pcm, bool Silent, string? Tags, double Speech)> _unsaved = new();
     string? _diskError;
     int _unsavedN;            // = _unsaved.Count, maar leesbaar onder _lock
 
@@ -309,6 +311,7 @@ public class Meeting
             ["start"] = Math.Round(c.Start, 2), ["duur"] = Math.Round(c.Dur, 2), ["stil"] = c.Silent,
             ["status"] = c.Status, ["tekst"] = c.Text, ["fout"] = c.Error,
         };
+        if (c.Speech >= 0) j["spraak"] = Math.Round(c.Speech, 1);
         try { Util.WriteAtomic(Path.ChangeExtension(ChunkPath(c.Seq), ".json"), Util.Json(j)); }
         catch (Exception e) { Log.Write($"stuk #{c.Seq} bewaren: {e.Message}"); }
     }
@@ -318,11 +321,11 @@ public class Meeting
     /// dan blijft het stuk in het geheugen en wordt het bij het volgende stuk, bij het afsluiten en voor de
     /// eindverwerking opnieuw geprobeerd. De fout staat intussen in <see cref="Snapshot"/>.DiskError.
     /// </summary>
-    public void AddChunk(int seq, double start, byte[] pcm, bool silent, string? tags = null)
+    public void AddChunk(int seq, double start, byte[] pcm, bool silent, string? tags = null, double speech = -1)
     {
         lock (_diskLock)
         {
-            _unsaved.Add((seq, start, pcm, silent, tags));
+            _unsaved.Add((seq, start, pcm, silent, tags, speech));
             SaveUnsaved();
         }
     }
@@ -335,7 +338,7 @@ public class Meeting
             while (_unsaved.Count > 0)
             {
                 var u = _unsaved[0];
-                try { StoreChunk(u.Seq, u.Start, u.Pcm, u.Silent, u.Tags); }
+                try { StoreChunk(u.Seq, u.Start, u.Pcm, u.Silent, u.Tags, u.Speech); }
                 catch (Exception e)
                 {
                     lock (_lock)
@@ -363,7 +366,7 @@ public class Meeting
         }
     }
 
-    void StoreChunk(int seq, double start, byte[] pcm, bool silent, string? tags)
+    void StoreChunk(int seq, double start, byte[] pcm, bool silent, string? tags, double speech = -1)
     {
         // kanaalinfo eerst: bestaat de wav, dan is alles van dit stuk er
         if (tags is { Length: > 0 }) Util.WriteAtomic(Path.ChangeExtension(ChunkPath(seq), ".kanaal.txt"), tags);
@@ -376,7 +379,7 @@ public class Meeting
         var c = new Chunk
         {
             Seq = seq, Start = start, Dur = pcm.Length / 2.0 / Util.SR, Silent = silent,
-            Status = silent ? "stil" : "wachtrij", Tags = tags,
+            Status = silent ? "stil" : "wachtrij", Tags = tags, Speech = speech,
         };
         lock (_lock)
         {
@@ -405,7 +408,7 @@ public class Meeting
                 Util.WriteAtomic(Path.Combine(dir, $"{u.Seq:00000}.json"), Util.Json(new JsonObject
                 {
                     ["start"] = Math.Round(u.Start, 2), ["duur"] = Math.Round(u.Pcm.Length / 2.0 / Util.SR, 2), ["stil"] = u.Silent,
-                    ["status"] = u.Silent ? "stil" : "wachtrij", ["tekst"] = "",
+                    ["status"] = u.Silent ? "stil" : "wachtrij", ["tekst"] = "", ["spraak"] = Math.Round(u.Speech, 1),
                 }));
                 if (u.Tags is { Length: > 0 }) Util.WriteAtomic(Path.Combine(dir, $"{u.Seq:00000}.kanaal.txt"), u.Tags);
             }
@@ -469,11 +472,22 @@ public class Meeting
         foreach (var seq in _queue.GetConsumingEnumerable(_life.Token))
         {
             Chunk? c;
+            bool defer = false, skip = false;
             lock (_lock)
             {
                 if (!_chunks.TryGetValue(seq, out c) || c.Status is "klaar" or "bezig" or "stil") continue;
-                c.Status = "bezig";
+                // na de opname verwerkt de eindtranscriptie alle audio: geen extra live-aanvragen meer (minder belasting
+                // en kosten). Loopt ze nog, dan wacht het stuk; mislukt ze, dan wordt het daarna alsnog verwerkt (noodtekst).
+                if (State != "opname" && _final.Status == "bezig") { defer = true; c.Error = "wacht tot de eindtranscriptie klaar is"; }
+                else if (State != "opname" && File.Exists(TranscriptPath)) { skip = true; c.Status = "klaar"; c.Error = null; SaveChunk(c); }
+                else c.Status = "bezig";
                 _version++;
+            }
+            if (skip) { Log.Write($"live #{seq}: overgeslagen, de eindtranscriptie is er al"); continue; }
+            if (defer)
+            {
+                Task.Delay(TimeSpan.FromSeconds(20), _life.Token).ContinueWith(t => { if (!t.IsCanceled) Enqueue(seq); });
+                continue;
             }
             try
             {
@@ -485,11 +499,13 @@ public class Meeting
                     Prompts.TranscribeParts(wav, Participants, Glossary, voices, Context(seq),
                                             labels: voices.Count > 0 || tags != null, channels: tags, ownName: OwnName),
                     thinking: 0, timeoutSec: 45, maxTokens: 1024, attempts: 2, ct: _life.Token).GetAwaiter().GetResult();
-                // stille stukken komen hier niet (status "stil"): een leeg antwoord is dus een mislukking, geen stilte
-                if (text.Trim() == "") throw new AiException("leeg antwoord voor een stuk met spraak");
+                // tegen de gemeten spraak nakijken: leeg bij spraak = mislukt; leeg of veel tekst bij bijna geen spraak = stilte
+                var (chk, kind, why) = Util.CheckTranscript(text, c.Speech);
+                if (kind == "leeg") throw new AiException(why!);
+                if (why != null) Log.Write($"live #{seq}: {kind} ({why})");
                 lock (_lock)
                 {
-                    c.Text = Util.ApplyGlossary(Util.CleanTranscript(text, SpeakerNames()), Glossary);
+                    c.Text = kind is "stil" or "weggelaten" ? "" : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
                     c.Status = "klaar";
                     c.Error = null;
                     _netDown = null;
@@ -523,6 +539,7 @@ public class Meeting
                     c.Error = quota ? "wacht op Gemini-tegoed" : "wacht op netwerk";
                     tries = ++c.Tries;
                     _netDown ??= DateTime.Now;
+                    _netCause = AiException.Cause(e);
                     _quota = quota;
                     _version++;
                     SaveChunk(c);
@@ -633,6 +650,7 @@ public class Meeting
                 lock (_lock)
                 {
                     _netDown ??= DateTime.Now;
+                    _netCause = AiException.Cause(e);
                     _quota = quota;
                     _version++;
                 }
@@ -640,7 +658,7 @@ public class Meeting
                 Log.Write($"{what}: {e.Message} - wachten op netwerk");
                 if (report) Progress("bezig", quota
                     ? $"{what}: Gemini-tegoed of -quotum op; vul aan op aistudio.google.com. Nieuwe poging over {NetRetryDelay.TotalSeconds:0} s…"
-                    : $"{what}: geen verbinding met de AI; nieuwe poging over {NetRetryDelay.TotalSeconds:0} s…");
+                    : $"{what}: {AiException.CauseText(AiException.Cause(e), "de AI")}; nieuwe poging over {NetRetryDelay.TotalSeconds:0} s…");
                 await Task.Delay(NetRetryDelay);
             }
         }
@@ -775,9 +793,14 @@ public class Meeting
                     var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
                         Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName),
                         thinking: 1024, timeoutSec: 300, maxTokens: 32000), "Transcriptie");
-                    // een leeg antwoord voor een deel met spraak is geen stilte (dan zou Gemini [stilte] schrijven) maar een mislukking
-                    if (t.Trim() == "") throw new AiException("leeg antwoord voor een deel met spraak");
-                    txt = Util.ApplyGlossary(Util.CleanTranscript(t, SpeakerNames()), Glossary);
+                    // tegen de gemeten spraak nakijken: een leeg antwoord bij spraak is een mislukking; leeg of veel tekst bij
+                    // bijna geen spraak is stilte (een lange stilte na de laatste spreker is geen ontbrekend stuk)
+                    var speech = g.All(c => c.Speech >= 0) ? g.Sum(c => c.Speech) : -1;
+                    var (chk, ck, why) = Util.CheckTranscript(t, speech);
+                    if (ck == "leeg") throw new AiException("leeg antwoord voor een deel met spraak");
+                    if (why != null) Log.Write($"eindtranscriptie {Util.FmtT(g[0].Start)}: {ck} ({why})");
+                    txt = ck is "stil" or "weggelaten" ? chk : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
+                    if (ck != "ok") kind = ck;
                     if (finish == "MAX_TOKENS") kind = "afgekapt";
                 }
                 catch (Exception e) when (AiException.IsSetup(e))
@@ -824,11 +847,16 @@ public class Meeting
         Count("live", "alleen als live-tekst (eindverwerking mislukt)");
         Count("ontbreekt", "zonder tekst (verwerking mislukt)");
         Count("afgekapt", "afgekapt");
+        Count("verdacht", "onzeker (meer tekst dan bij de gemeten spraak past, of herhaalde zinnen; controleer de opname)");
         if (issues.Count > 0)
-            md.Append($"{IncompleteMark} de transcriptie is onvolledig: {string.Join("; ", issues)}. Kies Opnieuw transcriberen om het nog eens te proberen.\n\n");
+            md.Append($"{IncompleteMark} de transcriptie is onvolledig of onzeker: {string.Join("; ", issues)}. Kies Opnieuw transcriberen om het nog eens te proberen.\n\n");
+        // tekst die de AI bij bijna-stilte gaf, is weggelaten: zichtbaar voor de lezer, maar niet in de opdracht voor het verslag
+        if (parts.Where(x => x.Kind == "weggelaten").ToList() is { Count: > 0 } gone)
+            md.Append($"*Stilte: tekst van de AI weggelaten bij {string.Join(", ", gone.Select(x => $"{Util.FmtT(x.Start)}–{Util.FmtT(x.End)}"))} " +
+                      "(er werd bijna geen spraak gemeten). Beluister die stukken bij twijfel.*\n\n");
         foreach (var (start, end, txt, kind) in parts)
         {
-            md.Append($"**[{Util.FmtT(start)}]**{kind switch { "live" => "  *(live-tekst)*", "afgekapt" => "  *(afgekapt)*", _ => "" }}\n\n");
+            md.Append($"**[{Util.FmtT(start)}]**{kind switch { "live" => "  *(live-tekst)*", "afgekapt" => "  *(afgekapt)*", "verdacht" => "  *(onzeker)*", _ => "" }}\n\n");
             if (kind == "ontbreekt")
                 md.Append($"[ontbreekt: {Util.FmtT(start)}–{Util.FmtT(end)} kon niet getranscribeerd worden]\n\n");
             else
@@ -984,7 +1012,7 @@ public class Meeting
         lock (_lock)
             return new Snapshot(_version, _chunks.Values.Select(c => c.Copy()).ToList(), _final,
                                 _chunks.Values.Count(c => c.Status is "wachtrij" or "bezig"), _netDown, _actionsVersion,
-                                _diskError, _unsavedN, _quota);
+                                _diskError, _unsavedN, _quota, _netCause);
     }
 
     // ------------------------------------------------------------------ bestaande vergadering openen
@@ -1057,6 +1085,7 @@ public class Meeting
                     c.Start = j["start"]?.GetValue<double>() ?? pos;
                     c.Dur = j["duur"]?.GetValue<double>() ?? c.Dur;
                     c.Silent = j["stil"]?.GetValue<bool>() ?? false;
+                    c.Speech = j["spraak"]?.GetValue<double>() ?? -1;
                     c.Status = j["status"]?.ToString() ?? "klaar";
                     c.Text = j["tekst"]?.ToString() ?? "";
                     c.Error = j["fout"]?.ToString();

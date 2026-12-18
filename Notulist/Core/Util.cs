@@ -235,8 +235,13 @@ public static partial class Util
     {
         if (Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
             return ReadPcmFile(path);
+        // mp3, m4a, mp4 (Teams-opname: alleen het geluid), wma, flac: met Media Foundation van Windows, zonder extra programma
+        string? mfError;
+        try { return LoadWithMediaFoundation(path); }
+        catch (Exception e) { mfError = e.Message; }
         var ff = FindOnPath("ffmpeg.exe")
-                 ?? throw new InvalidOperationException("Alleen .wav-bestanden, of installeer ffmpeg (winget install Gyan.FFmpeg) voor mp3/m4a/…");
+                 ?? throw new InvalidOperationException($"Dit bestand kan Windows niet lezen ({mfError}). Installeer ffmpeg " +
+                                                        "(winget install Gyan.FFmpeg) voor andere formaten, zoals ogg.");
         var psi = new System.Diagnostics.ProcessStartInfo(ff)
         {
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
@@ -249,6 +254,19 @@ public static partial class Util
         p.StandardOutput.BaseStream.CopyTo(ms);
         p.WaitForExit();
         if (p.ExitCode != 0) throw new InvalidOperationException("ffmpeg: " + errTask.Result.Trim());
+        return ms.ToArray();
+    }
+
+    /// <summary>Geluid uit een audio- of videobestand (16 kHz mono PCM) via Media Foundation; video wordt niet gelezen.</summary>
+    public static byte[] LoadWithMediaFoundation(string path)
+    {
+        using var reader = new NAudio.Wave.MediaFoundationReader(path);
+        using var resampler = new NAudio.Wave.MediaFoundationResampler(reader, new NAudio.Wave.WaveFormat(SR, 16, 1));
+        using var ms = new MemoryStream();
+        var buf = new byte[SR * 2];
+        int n;
+        while ((n = resampler.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+        if (ms.Length == 0) throw new InvalidOperationException("geen geluid gevonden");
         return ms.ToArray();
     }
 
@@ -321,6 +339,53 @@ public static partial class Util
             outl.Add(line);
         }
         return string.Join('\n', outl).Trim();
+    }
+
+    /// <summary>Minder dan zoveel seconden aanhoudende klank in een stuk of deel: daar valt (bijna) niets te transcriberen.</summary>
+    public const double LittleSpeech = 2.0;
+
+    /// <summary>
+    /// Transcriptie nakijken tegen de gemeten spraak (seconden aanhoudende klank, -1 = niet gemeten).
+    /// Kind: "ok"; "stil" (leeg of [stilte] bij weinig spraak: geen fout); "leeg" (leeg antwoord terwijl er spraak was:
+    /// mislukt); "weggelaten" (veel tekst bij bijna geen spraak: vermoedelijk verzonnen, tekst vervangen door een
+    /// markering); "verdacht" (meer woorden dan bij de spraak past, of een zin die steeds terugkomt: tekst blijft, met
+    /// waarschuwing). Herhaalde regels (een AI die in een lus schiet) worden tot één ingekort.
+    /// </summary>
+    public static (string Text, string Kind, string? Why) CheckTranscript(string text, double speech)
+    {
+        var t = text.Trim();
+        bool known = speech >= 0;
+        if (t == "" || Regex.IsMatch(t, @"^\[?stilte\]?\.?$", RegexOptions.IgnoreCase))
+            return t == "" && !(known && speech < LittleSpeech)
+                ? ("", "leeg", "leeg antwoord voor een stuk met spraak")
+                : ("[stilte]", "stil", null);
+        // een AI in een lus herhaalt dezelfde regel: na twee keer weglaten
+        var lines = t.Split('\n');
+        var kept = new List<string>();
+        var seen = new Dictionary<string, int>();
+        int dropped = 0;
+        foreach (var l in lines)
+        {
+            var key = Regex.Replace(Regex.Replace(l.ToLowerInvariant(), @"^[^:]{1,40}:\s*", ""), @"[^\p{L}\p{N} ]", "").Trim();
+            if (key.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 4 && (seen[key] = seen.GetValueOrDefault(key) + 1) > 2)
+            {
+                dropped++;
+                continue;
+            }
+            kept.Add(l);
+        }
+        t = string.Join("\n", kept).Trim();
+        // woorden zonder sprekernamen en markeringen ([stilte], [onverstaanbaar])
+        var words = Regex.Replace(Regex.Replace(t, @"(?m)^[^:\n]{1,40}:\s*", ""), @"\[[^\]]*\]", " ")
+            .Split((char[])[' ', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries).Length;
+        if (known && speech < 1.0 && words > 12)
+            return ("[stilte]", "weggelaten",
+                    $"{words} woorden bij {speech:0.0} s gemeten spraak");
+        if (known && words > 12 + speech * 6)
+            return (t, "verdacht", $"{words} woorden bij {speech:0.0} s gemeten spraak");
+        if (dropped > 0)
+            return (t, "verdacht", $"{dropped} herhaalde regel(s) weggelaten");
+        return (t, "ok", null);
     }
 
     /// <summary>

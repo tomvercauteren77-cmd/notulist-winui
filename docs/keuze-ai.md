@@ -7,7 +7,7 @@
 | Taak | Dienst | Instelling (standaard) |
 |---|---|---|
 | Live-tekst tijdens de opname | Google Gemini | `live_model` (gemini-3.5-flash; 2.5-flash is sinds december 2026 dicht voor nieuwe Google-projecten) |
-| Eindtranscriptie met sprekernamen | Google Gemini | `final_model` (gemini-2.5-pro) |
+| Eindtranscriptie met sprekernamen | Google Gemini | `final_model` (gemini-3.8-flash) |
 | Samenvatting of verslag | Gemini, Claude of ChatGPT | `writer`, `summary_model`, `claude_model`, `openai_model` |
 | Assistent tijdens de vergadering | Claude of ChatGPT | `assistant_model` |
 

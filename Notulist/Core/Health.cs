@@ -13,7 +13,24 @@ public static class Health
 {
     /// <param name="ConfigKey">instelling die naar haar standaardwaarde terug kan om het probleem op te lossen</param>
     /// <param name="Model">het model dat niet werkt: ook andere instellingen met dit model gaan dan terug naar de standaard</param>
-    public record Problem(string Text, string? ConfigKey = null, string? Model = null);
+    /// <param name="Replacement">model dat de app met één klik kan instellen voor <paramref name="ConfigKey"/></param>
+    public record Problem(string Text, string? ConfigKey = null, string? Model = null, string? Replacement = null);
+
+    /// <summary>Gemini-modellen van nieuw naar oud: vervanging als een model niet (meer) beschikbaar is.</summary>
+    public static readonly string[] GeminiPreferred =
+        ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-flash-latest"];
+
+    /// <summary>
+    /// Vervanging voor een model dat niet (meer) werkt: het standaardmodel als dat beschikbaar is en niet zelf het
+    /// probleem is, anders het nieuwste beschikbare uit <see cref="GeminiPreferred"/>; null als er geen is.
+    /// </summary>
+    public static string? Replacement(string key, string broken, ISet<string> available, IEnumerable<string>? alsoBroken = null)
+    {
+        var bad = new HashSet<string>(alsoBroken ?? []) { broken };
+        var def = Config.Default(key) is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        if (def != null && !bad.Contains(def) && available.Contains(def)) return def;
+        return GeminiRoles.Any(r => r.Key == key) ? GeminiPreferred.FirstOrDefault(x => !bad.Contains(x) && available.Contains(x)) : null;
+    }
 
     /// <param name="Offline">Gemini was niet bereikbaar (netwerk of drukte): niets kunnen controleren</param>
     public record Report(List<Problem> Problems, List<string> Passed, bool Offline);
@@ -63,11 +80,10 @@ public static class Health
         {
             var m = setting(k);
             if (m == "" || available.Contains(m)) continue;
-            var def = Config.Default(k) is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-            bool canReset = def != null && def != m && available.Contains(def);
+            var alt = Replacement(k, m, available);
             list.Add(new($"Het {kind}-model '{m}' ({label}) bestaat niet meer bij {vendor}." +
-                         (canReset ? $" Het standaardmodel is {def}." : " Kies een ander model bij Instellingen."),
-                         canReset ? k : null, m));
+                         (alt != null ? $" Voorstel: {alt}." : " Kies een ander model bij Instellingen."),
+                         alt != null ? k : null, m, alt));
         }
         return list;
     }
@@ -181,11 +197,12 @@ public static class Health
                                          "Vul aan op aistudio.google.com (Billing); zonder tegoed werkt de transcriptie niet."));
                     else if (AiException.ModelGone(e))
                     {
-                        var def = Config.Default(k) is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-                        bool canReset = def != null && def != m && models.Contains(def);
+                        // ook als het standaardmodel zelf geweigerd wordt (nieuwe Google-projecten): het nieuwste beschikbare voorstellen
+                        var gone = problems.Where(p => p.Model != null).Select(p => p.Model!);
+                        var alt = Replacement(k, m, models, gone);
                         problems.Add(new($"Het Gemini-model '{m}' is niet (meer) beschikbaar voor jouw sleutel ({Short(e.Message)})." +
-                                         (canReset ? $" Het standaardmodel is {def}." : " Kies een ander model bij Instellingen."),
-                                         canReset ? k : null, m));
+                                         (alt != null ? $" Voorstel: {alt}." : " Kies een ander model bij Instellingen."),
+                                         alt != null ? k : null, m, alt));
                     }
                     else
                         problems.Add(new($"De {what} met {m} mislukte: {Short(e.Message)}" +

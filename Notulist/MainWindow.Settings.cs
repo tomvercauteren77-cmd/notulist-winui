@@ -14,7 +14,7 @@ public sealed partial class MainWindow
 
     void Settings_Click(object sender, RoutedEventArgs e) => _ = ShowSettings();
 
-    static readonly string[] GeminiModels = ["gemini-3.5-flash", "gemini-2.5-pro", "gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
+    static readonly string[] GeminiModels = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-2.5-pro", "gemini-2.5-flash"];
     static readonly string[] ClaudeModels = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
     static readonly string[] OpenAIModels = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"];
     static readonly (string Code, string Label)[] Efforts =
@@ -174,6 +174,9 @@ public sealed partial class MainWindow
         var liveModel = Model("Gemini: live-transcriptie en acties", "live_model", GeminiModels);
         panel.Children.Add(liveModel);
         Hint("Een model dat niet in de lijst staat, kun je zelf intypen.");
+        var strictActions = new CheckBox { Content = "Actiepunten alleen bij een concrete afspraak of opdracht", IsChecked = Config.Bool("actions_strict") };
+        panel.Children.Add(strictActions);
+        Hint("Aan: het verslag en de lijst met acties nemen alleen op wat iemand echt op zich nam of toegewezen kreeg; ideeën, wensen en \"we zouden eens moeten\" worden geen actiepunt. Uit (standaard): alle toezeggingen en voorstellen tot actie, ook kleine.");
 
         Section("Assistent (Claude of ChatGPT)");
         Hint("Tabblad Assistent, met een Anthropic- of OpenAI-sleutel: het gekozen model (Claude of ChatGPT) leest de live-transcriptie mee en doet suggesties over het laatste onderwerp.");
@@ -238,6 +241,7 @@ public sealed partial class MainWindow
         }
         if (micBox.SelectedItem is string mic) SetIf("mic", mic, "microfoon");
         SetIf("system_audio", sysCheck.IsChecked == true, "computergeluid");
+        SetIf("actions_strict", strictActions.IsChecked == true, "actiepunten alleen bij een concrete afspraak");
         SetIf("own_name", ownBox.Text.Trim(), "jouw naam");
         if (!double.IsNaN(silence.Value)) SetIf("silence_warn_seconds", (int)Math.Clamp(silence.Value, 10, 600), "stiltewaarschuwing");
         if (langBox.SelectedItem is Language.Option lo) SetIf("language", lo.Code, "taal van de vergadering");

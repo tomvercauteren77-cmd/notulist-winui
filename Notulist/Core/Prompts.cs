@@ -88,7 +88,10 @@ public static class Prompts
                    "Geen sprekerlabels. Begin een nieuwe regel bij elke nieuwe spreker. ";
         }
         task += "Geen tijdstempels, geen commentaar; niets toevoegen, samenvatten of verbeteren. Spreken twee mensen " +
-                "tegelijk, schrijf beide uit. Bevat het fragment geen verstaanbare spraak, antwoord dan met precies: [stilte]";
+                "tegelijk, schrijf beide uit. Schrijf alleen woorden die je in het fragment echt hoort uitspreken: verzin niets, vul niets " +
+                "aan vanuit de voorafgaande tekst of de woordenlijst, en herhaal geen zinnen die maar één keer gezegd worden. Stilte, " +
+                "ruis, geklik, ademhaling, muziek of achtergrondgeluid zijn geen spraak. Bevat het fragment geen verstaanbare spraak, " +
+                "antwoord dan met precies: [stilte]";
         if (!Language.Meeting.Code.StartsWith("nl"))
             task += "\nDe markeringen \"Onbekend:\" en \"[stilte]\" schrijf je altijd precies zo, in het Nederlands, ook in een anderstalige vergadering.";
         task += Vocab(participants, glossary);
@@ -111,6 +114,23 @@ public static class Prompts
         parts.Add(Gemini.Audio(wav));
         return parts;
     }
+
+    /// <summary>Wat een actiepunt is (verslag, samenvatting en het uithalen van de acties gebruiken dezelfde regel).</summary>
+    public const string ActionRule =
+        "Een actiepunt is alleen een concrete opdracht of toezegging die in de vergadering echt uitgesproken werd: iemand " +
+        "neemt iets op zich of krijgt iets toegewezen (\"ik stuur het document door\", \"Jan vraagt een offerte tegen vrijdag\"). " +
+        "Maak geen actiepunt van een idee, wens, vraag, algemene vaststelling, uitleg, \"we zouden eens moeten\", of van " +
+        "wat in een voorgelezen tekst, presentatie of afgespeeld fragment staat. Twijfel je, dan is het geen actiepunt. " +
+        "Werd er niets concreets afgesproken, schrijf dan \"Geen actiepunten afgesproken.\" en verzin er geen.";
+
+    /// <summary>Instelling "actiepunten alleen bij een concrete afspraak" (standaard uit).</summary>
+    public static bool StrictActions => Config.Bool("actions_strict");
+    static string SummaryActionRule => StrictActions
+        ? "Neem alle concrete toezeggingen op, ook kleine. " + ActionRule
+        : "Neem ALLE toezeggingen op, ook kleine.";
+    static string ReportActionRule => StrictActions
+        ? "\n- " + ActionRule + " Zijn er geen, laat dan de tabel weg en schrijf onder \"### Actielijst\" alleen die zin."
+        : "";
 
     static string CommonRules => $"""
         Regels:
@@ -160,8 +180,8 @@ public static class Prompts
         Per onderwerp een vet kopje met de feiten in bullets.
         ### Beslissingen
         ### Actiepunten
-        Eén regel per actiepunt: "- **Naam**: wat, tegen wanneer". Neem ALLE toezeggingen op, ook kleine. Werd een
-        openstaande actie van vorige keer besproken, vermeld dan kort de stand van zaken.
+        Eén regel per actiepunt: "- **Naam**: wat, tegen wanneer". {SummaryActionRule}
+        Werd een openstaande actie van vorige keer besproken, vermeld dan kort de stand van zaken.
         ### Open vragen
         Alleen als er iets openstaat.
 
@@ -224,7 +244,7 @@ public static class Prompts
             - {structure}
             - {style}
             - Eindig met "### Actielijst" als tabel met kolommen | Wie | Wat | Tegen wanneer |, met ALLE actiepunten, en indien
-              besproken de datum van de volgende vergadering.
+              besproken de datum van de volgende vergadering.{ReportActionRule}
 
             {CommonRules}
 
@@ -488,12 +508,16 @@ public static class Parse
         bool top = false;          // net een hoofdpunt dat geen opsommingsteken is: een opsommingsteken is dan een subpunt
         bool names = false;        // lijst na "Aanwezig:" e.d.
         int namesSkipped = 0;      // al overgeslagen namen
+        bool namesGap = false;     // lege regel na het label, nog vóór de eerste naam
+        bool namesPeople = false;  // label voor personen (Aanwezig, ...), niet voor bijlagen
         bool SubNumber(string item) => Regex.Match(item, @"^(\d+)\.\d+") is { Success: true } n && curNum == n.Groups[1].Value;
         foreach (var line in lines)
         {
             var l = line.Trim();
             // een namenlijst loopt door over een lege regel vóór de namen, en stopt bij een lege regel erna
-            if (l == "") { top = false; blockBase = null; curNum = null; if (namesSkipped > 0) names = false; continue; }
+            if (l == "") { top = false; blockBase = null; curNum = null; if (namesSkipped > 0) names = false; else if (names) namesGap = true; continue; }
+            // een leeg "Aanwezig:" met daarna een lege regel en een genummerde lijst: dat is de agenda, geen namenlijst
+            if (names && namesPeople && namesGap && namesSkipped == 0 && Regex.IsMatch(l, @"^\d+(?:\.\d+)*[.)]?\s")) names = false;
             if (l.StartsWith('>')) continue;
             var indent = Indent(line);
             if (IsAgendaContainer(line)) { top = false; blockBase = null; curNum = null; names = false; continue; }
@@ -535,7 +559,8 @@ public static class Parse
             {
                 // gewone tekst beëindigt de lijst; na "Aanwezig:" e.d. volgen namen
                 top = false; blockBase = null; curNum = null;
-                names = NamesHeader.IsMatch(l); namesSkipped = 0;
+                names = NamesHeader.IsMatch(l); namesSkipped = 0; namesGap = false;
+                namesPeople = !Regex.IsMatch(l, @"^bijlage", RegexOptions.IgnoreCase);
                 continue;
             }
             item = Regex.Replace(item, "[*_`]", "").Trim();

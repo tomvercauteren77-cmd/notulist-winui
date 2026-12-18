@@ -128,7 +128,7 @@ Klik daarna **Maak verslag opnieuw**. De vorige transcriptie blijft bewaard als 
 
 Bij Voorbereiding > **Vergadering openen** kies je een recente vergadering of een andere map. Je kunt dan de transcriptie verbeteren, naluisteren, de acties aanpassen en het verslag opnieuw maken.
 
-**Opname transcriberen…** maakt een vergadering van een bestaand audiobestand (wav, mp3, m4a).
+**Opname transcriberen…** maakt een vergadering van een bestaand audio- of videobestand (wav, mp3, m4a, wma, flac, of een Teams-opname als mp4: alleen het geluid wordt gelezen, op je eigen computer).
 
 ## Archief: zoeken en vragen over alle vergaderingen
 
@@ -161,7 +161,7 @@ Klik rechtsboven op het tandwiel of druk **Ctrl+,**. Wijzigingen gelden pas na *
 | API-sleutels | De Gemini-sleutel (nodig voor de transcriptie) de Anthropic-sleutel (alleen voor Claude) en de OpenAI-sleutel (alleen voor ChatGPT). Plak een nieuwe sleutel en klik **Testen** om na te gaan of hij werkt. Een bewaarde sleutel wordt nooit getoond; Notulist bewaart hem als Windows-omgevingsvariabele van jouw gebruiker, niet in een bestand. |
 | Opname | Je voorkeursmicrofoon, of computergeluid standaard mee opgenomen wordt, *Jouw naam*, en na hoeveel seconden stilte Notulist waarschuwt. |
 | Taal | De taal van de vergadering (Nederlands Vlaanderen of Nederland, Engels, Frans, Duits of meertalig) en de taal van de samenvatting, het verslag en de acties. De transcriptie blijft altijd in de gesproken taal. |
-| Samenvatting en verslag | Gemini, Claude of ChatGPT als schrijver, het Claude- en ChatGPT-model en hoe grondig ze nadenken, en de Gemini-modellen voor de transcriptie en het verslag. Een nieuwer model kun je zelf intypen. |
+| Samenvatting en verslag | Gemini, Claude of ChatGPT als schrijver, het Claude- en ChatGPT-model en hoe grondig ze nadenken, en de Gemini-modellen voor de transcriptie en het verslag. Een nieuwer model kun je zelf intypen. Met *Actiepunten alleen bij een concrete afspraak of opdracht* (standaard uit) worden ideeën, wensen en "we zouden eens moeten" geen actiepunt. |
 | Assistent | Het model van de assistent: Claude (standaard Sonnet, snel) of ChatGPT (bv. gpt-6.2-sol). Met alleen een OpenAI-sleutel gebruikt de assistent vanzelf ChatGPT en hoe vaak hij hoogstens een suggestie geeft. |
 | Opslag en netwerk | De map voor je vergaderingen en hoe lang de verwerking zonder internet wacht. |
 
@@ -169,14 +169,16 @@ De microfoon, het computergeluid en *Jouw naam* kun je ook gewoon bovenaan wijzi
 
 ## Problemen
 
-- **Controle bij het opstarten**: Notulist kijkt bij elke start na of je Gemini-sleutel werkt, of de gekozen modellen nog bestaan, en laat een kort proefzinnetje transcriberen. Alles goed: een groene melding bovenaan. Is een gekozen model verdwenen, dan zet **Standaardmodel gebruiken** het recht.
+- **Controle bij het opstarten**: Notulist kijkt bij elke start na of je Gemini-sleutel werkt, of de gekozen modellen nog bestaan, en laat een kort proefzinnetje transcriberen. Alles goed: een groene melding bovenaan. Is een gekozen model verdwenen of geweigerd (bv. voor een nieuw Google-project), dan stelt Notulist het nieuwste beschikbare model voor; **Voorgesteld model gebruiken** zet het recht.
 - **Updates**: is er een nieuwe versie, dan vraagt Notulist bij het starten of ze mag worden geïnstalleerd. Notulist sluit dan even af en start opnieuw; je vergaderingen, instellingen en sleutels blijven. Met *Deze versie overslaan* vraagt Notulist het pas weer bij de volgende versie.
 - **Crash of stroom weg tijdens de opname**: bij de volgende start stelt Notulist voor om verder op te nemen of de vergadering te verwerken. Wat opgenomen was, is bewaard.
+- **Gemini overbelast of time-out**: de melding zegt wat er aan de hand is (overbelast, te veel aanvragen, time-out, geen verbinding of tegoed op) en hoeveel stukken wachten. Ze worden vanzelf opnieuw verstuurd. Na het stoppen verwerkt de eindtranscriptie alle audio; de wachtende live-stukken worden dan niet meer apart verstuurd.
 - **Geen internet**: de opname loopt gewoon door. De live-stukken wachten en worden vanzelf verstuurd als de verbinding terug is. Ook het verslag wacht (standaard tot 15 minuten; in te stellen bij Instellingen).
 - **Gemini-tegoed op**: de melding zegt dan *tegoed of quotum op*. Vul aan op aistudio.google.com (Billing). De opname loopt door; de wachtende stukken worden daarna vanzelf verwerkt.
 - **Geen of een verkeerde API-sleutel**: open Instellingen, plak de sleutel en klik **Testen**.
 - **Mislukte stukken opnieuw**: verschijnt als een stuk niet verwerkt kon worden; klik erop om het opnieuw te proberen.
 - **Klaar, maar onvolledig**: een deel van de transcriptie lukte niet, werd afgekapt of kon alleen als live-tekst. Bovenaan transcriptie.md en het verslag staat dan **Let op:** met de tijden van die delen. Kies *Opnieuw transcriberen* om het nog eens te proberen. Ook als de acties niet opgehaald konden worden, zie je dat hier; de vorige lijst blijft dan staan.
+- **Stilte**: stukken zonder aanhoudende spraak (ook met een klik, klop of tik ertussen) worden niet verstuurd. Geeft de AI toch veel tekst voor een stuk met bijna geen gemeten spraak, dan laat Notulist die weg en meldt dat bovenaan de transcriptie; past de hoeveelheid tekst niet bij de gemeten spraak, of herhaalt een zin zich steeds, dan staat het deel als *(onzeker)* gemarkeerd. Een lange stilte aan het eind is geen ontbrekend stuk meer.
 - **Tegoed of quotum op**: Notulist pauzeert dan alle aanvragen naar die dienst (eerst 30 s, daarna langer, tot 10 minuten) en probeert het met één aanvraag opnieuw. Zo blijft er geen stroom van mislukte aanvragen lopen; de wachtende stukken worden daarna vanzelf verwerkt.
 - **Audio veiliggesteld**: kon audio niet in de map van de vergadering bewaard worden (schijf vol, map onbereikbaar) en open je een andere vergadering, dan zet Notulist die audio in %LOCALAPPDATA%\Notulist\gered\. Een LEESMIJ.txt daar legt uit hoe je ze terugzet. Lukt ook dat niet, dan blijft de vergadering open tot het probleem opgelost is.
 - **Sprekernamen kloppen niet**: vink de juiste aanwezigen aan, gebruik bij online vergaderingen *Jouw naam*, en gebruik *Sprekers hernoemen…*.

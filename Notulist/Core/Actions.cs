@@ -113,7 +113,12 @@ public static class Actions
             "\"tegen\": \"termijn zoals in het verslag, of leeg\"}], " +
             "\"opvolging\": [{\"id\": \"...\", \"status\": \"open\" | \"lopend\" | \"afgerond\", \"opmerking\": \"korte stand van zaken\"}]}\n" +
             "Regels: één item per actiepunt of beslissing; 'wat' kort en volledig (wat moet er gebeuren, of wat werd beslist); " +
-            "'wie' alleen de naam (meerdere namen met komma's); verzin niets. Neem acties die al in de lijst " +
+            "'wie' alleen de naam (meerdere namen met komma's); verzin niets. " +
+            (Prompts.StrictActions
+                ? Prompts.ActionRule.Replace("schrijf dan \"Geen actiepunten afgesproken.\" en verzin er geen", "geef dan geen acties") +
+                  " Een beslissing is alleen wat de vergadering echt besliste of goedkeurde. "
+                : "") +
+            "Neem acties die al in de lijst " +
             "OPENSTAANDE ACTIES staan NIET op bij 'nieuw', maar geef ze bij 'opvolging' (zelfde id). Wordt een openstaande " +
             "actie niet vermeld, laat ze dan weg uit 'opvolging'. Niets anders dan de JSON.\n");
         if (carried.Count > 0)

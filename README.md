@@ -26,6 +26,27 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Nieuw in 2.15.0: na een praktijktest
+
+Aanleiding: een praktijktest met een USB-speakerphone, een afgespeeld fragment en een lange stilte aan het eind.
+
+- **Modellen voor nieuwe Google-sleutels**: eindtranscriptie en verslag standaard met gemini-3.8-flash (gemini-2.5-pro
+  geeft 404 voor nieuwe projecten). Weigert Google een model, dan stelt de controle bij het opstarten het nieuwste
+  beschikbare voor (**Voorgesteld model gebruiken**), ook als het standaardmodel zelf geweigerd wordt.
+- **Stilte en achtergrondgeluid**: een stuk telt pas als spraak bij minstens 0,3 s aanhoudende klank; losse klikken of
+  kloppen niet. Per stuk wordt bewaard hoeveel seconden spraak er was.
+- **Verzonnen tekst**: de transcriptie wordt nagekeken tegen de gemeten spraak. Leeg antwoord bij stilte = stilte (geen
+  "onvolledig" meer voor een lange stilte aan het eind); veel tekst bij bijna geen spraak = weggelaten en gemeld; meer
+  woorden dan bij de spraak past, of een zin in een lus = gemarkeerd als *(onzeker)*. De opdracht aan Gemini zegt
+  uitdrukkelijk niets te verzinnen en ruis of muziek niet als spraak te zien.
+- **Actiepunten alleen bij een concrete afspraak**: nieuwe instelling (standaard uit).
+- **Duidelijke melding bij problemen met Gemini**: overbelast (503), te veel aanvragen (429), time-out, geen verbinding of
+  tegoed op, met het aantal wachtende en verwerkte stukken.
+- **Geen live-aanvragen meer na het stoppen** zolang de eindtranscriptie loopt (minder belasting en kosten); mislukt
+  ze, dan worden de wachtende stukken alsnog verwerkt.
+- **Teams-opname (mp4) en mp3/m4a/wma/flac zonder ffmpeg**: het geluid wordt met Windows zelf gelezen.
+- Agenda: een leeg "Aanwezig:" met een lege regel ervoor verbergt de genummerde agenda niet meer.
+
 ## 2.14.1: bewaren als een bestand even bezet is
 
 - Een bestand bewaren terwijl een ander het net leest (het archief, een virusscanner) liet Windows even weigeren

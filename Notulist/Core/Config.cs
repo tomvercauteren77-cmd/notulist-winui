@@ -16,8 +16,8 @@ public static class Config
     static readonly Dictionary<string, JsonNode> Defaults = new()
     {
         ["live_model"] = "gemini-3.5-flash",       // 2.5-flash is sinds december 2026 dicht voor nieuwe Google-projecten
-        ["final_model"] = "gemini-2.5-pro",
-        ["summary_model"] = "gemini-2.5-pro",
+        ["final_model"] = "gemini-3.8-flash",      // 2.5-pro geeft 404 voor nieuwe Google-projecten (december 2026)
+        ["summary_model"] = "gemini-3.8-flash",
         ["writer"] = "gemini",
         ["claude_model"] = "claude-opus-5-5",
         ["claude_effort"] = "high",
@@ -31,6 +31,7 @@ public static class Config
         ["glossary"] = "",
         ["mic"] = "",
         ["system_audio"] = false,
+        ["actions_strict"] = false,               // actiepunten alleen bij een concrete afspraak (optie, standaard uit)
         ["own_name"] = "",
         ["output"] = "samenvatting",
         ["use_voices"] = false,

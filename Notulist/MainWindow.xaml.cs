@@ -315,7 +315,7 @@ public sealed partial class MainWindow : Window
         {
             XamlRoot = Root.XamlRoot, Title = "Controle bij opstart",
             Content = new ScrollViewer { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, MaxHeight = 420 },
-            PrimaryButtonText = fixable.Count > 0 ? "Standaardmodel gebruiken" : "",
+            PrimaryButtonText = fixable.Count > 0 ? "Voorgesteld model gebruiken" : "",
             SecondaryButtonText = "Instellingen openen", CloseButtonText = "Later",
             DefaultButton = fixable.Count > 0 ? ContentDialogButton.Primary : ContentDialogButton.Secondary,
         };
@@ -329,18 +329,21 @@ public sealed partial class MainWindow : Window
         }
         if (res == ContentDialogResult.Primary)
         {
-            // de genoemde instelling, en elke andere instelling met hetzelfde kapotte model
-            var keys = fixable.Select(p => p.ConfigKey!)
-                .Concat(fixable.Where(p => p.Model != null)
-                    .SelectMany(p => Health.GeminiRoles.Select(r => r.Key).Where(k => Config.Str(k) == p.Model &&
-                        Config.Default(k) is { } d && d.ToString() != p.Model)))
-                .Distinct().ToList();
-            foreach (var k in keys)
+            // de genoemde instelling, en elke andere Gemini-instelling met hetzelfde kapotte model, krijgt het voorgestelde model
+            var changes = new Dictionary<string, string>();
+            foreach (var p in fixable.Where(p => p.Replacement != null))
             {
-                Config.Set(k, Config.Default(k));
-                Log.Write($"controle: {k} terug naar standaard ({Config.Str(k)})");
+                changes[p.ConfigKey!] = p.Replacement!;
+                if (p.Model != null)
+                    foreach (var k in Health.GeminiRoles.Select(r => r.Key).Where(k => Config.Str(k) == p.Model))
+                        changes.TryAdd(k, p.Replacement!);
             }
-            SetStatus("✓ Standaardmodel ingesteld: " + string.Join(", ", keys.Select(Config.Str).Distinct()));
+            foreach (var (k, model) in changes)
+            {
+                Log.Write($"controle: {k} van {Config.Str(k)} naar {model}");
+                Config.Set(k, model);
+            }
+            SetStatus("✓ Model ingesteld: " + string.Join(", ", changes.Values.Distinct()) + ". Het wordt bij de volgende start opnieuw gecontroleerd.");
             UpdatePrepSummary();
         }
         else if (res == ContentDialogResult.Secondary) await ShowSettings();
@@ -1633,7 +1636,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
-        foreach (var ext in new[] { ".wav", ".mp3", ".m4a", ".ogg", ".flac" }) picker.FileTypeFilter.Add(ext);
+        foreach (var ext in new[] { ".wav", ".mp3", ".m4a", ".mp4", ".wma", ".flac", ".ogg" }) picker.FileTypeFilter.Add(ext);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
         var f = await picker.PickSingleFileAsync();
         if (f is null) return;
@@ -1916,8 +1919,9 @@ public sealed partial class MainWindow : Window
             SetFinal($"⚠ Gemini weigert: tegoed of quotum op (sinds {nq:HH:mm}). Vul aan op aistudio.google.com (Billing). " +
                      $"{snap.Pending} stuk(ken) wachten en worden daarna vanzelf verwerkt; de opname loopt gewoon door.");
         else if (snap.NetDown is DateTime nd && snap.Pending > 0)
-            SetFinal($"⚠ Geen verbinding met Gemini (sinds {nd:HH:mm}): {snap.Pending} stuk(ken) wachten en worden vanzelf opnieuw verstuurd. " +
-                     "De opname loopt gewoon door.");
+            SetFinal($"⚠ {AiException.CauseText(snap.NetCause)} (sinds {nd:HH:mm}): {snap.Pending} stuk(ken) wachten" +
+                     (snap.Chunks.Count(c => c.Status == "klaar") is > 0 and var ok ? $", {ok} verwerkt" : "") +
+                     ". Ze worden vanzelf opnieuw verstuurd; de opname loopt gewoon door.");
         else if (snap.Pending > 0 && _recording) SetFinal($"In verwerking: {snap.Pending} stuk(ken)");
         UpdateButtons();
     }

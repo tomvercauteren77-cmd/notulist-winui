@@ -248,7 +248,7 @@ public sealed class Recorder
 public sealed class Chunker
 {
     const int Frame = 1600;
-    readonly Action<int, double, byte[], bool, string?> _onChunk;
+    readonly Action<int, double, byte[], bool, string?, double> _onChunk;
     readonly int _min, _max;
     readonly List<byte> _buf = new();
     readonly MemoryStream _parts = new();
@@ -258,6 +258,7 @@ public sealed class Chunker
     readonly Queue<byte[]> _recent = new();       // laatste 3 s, voor stemvoorbeelden
     readonly object _lock = new();
     int _len, _total, _seq, _silentRun, _speech;
+    int _run, _voiced;          // opeenvolgende luide frames; frames in reeksen van minstens 3 (0,3 s): echte spraak
     double _floor = 0.02;
 
     public double Level { get; private set; }
@@ -267,7 +268,7 @@ public sealed class Chunker
 
     /// <param name="startSeq">eerste volgnummer (na een herstel: verder nummeren)</param>
     /// <param name="startSamples">al opgenomen tijd in monsters (na een herstel)</param>
-    public Chunker(Action<int, double, byte[], bool, string?> onChunk, double minSec = 15, double maxSec = 30,
+    public Chunker(Action<int, double, byte[], bool, string?, double> onChunk, double minSec = 15, double maxSec = 30,
                    int startSeq = 0, int startSamples = 0)
     {
         _onChunk = onChunk;
@@ -315,6 +316,10 @@ public sealed class Chunker
         var silent = r < Math.Max(MinLevel, _floor * 3);
         _silentRun = silent ? _silentRun + 1 : 0;
         if (!silent) _speech++;
+        // een klik, klop of tik op het toetsenbord is één of twee frames luid; spraak houdt langer aan
+        if (silent) _run = 0;
+        else if (++_run == 3) _voiced += 3;
+        else if (_run > 3) _voiced++;
         Level = r;
         _parts.Write(f);
         _recent.Enqueue(f);
@@ -329,14 +334,18 @@ public sealed class Chunker
         var pcm = _parts.ToArray();
         int seq = _seq++;
         double start = _total / (double)Util.SR;
-        bool silent = _speech < 3;
+        // stil = geen enkele aanhoudende klank van 0,3 s (losse geluiden tellen niet); spraak = seconden aanhoudende klank
+        bool silent = _voiced < 3;
+        double speech = _voiced / 10.0;
         string? tags = _anyTag ? _tags.ToString() : null;
         _total += _len;
         _parts.SetLength(0);
         _tags.Clear();
         _len = 0;
         _speech = 0;
-        _onChunk(seq, start, pcm, silent, tags);
+        _voiced = 0;
+        _run = 0;
+        _onChunk(seq, start, pcm, silent, tags, speech);
     }
 
     public void Flush()

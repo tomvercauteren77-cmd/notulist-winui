@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -64,6 +65,30 @@ public class AiException(string message, bool transient = false, bool setup = fa
 
     public static bool IsSetup(Exception e) =>
         e is AiException { Setup: true } || e.InnerException is { } i && IsSetup(i);
+
+    /// <summary>
+    /// Waarom een tijdelijke fout optrad, voor de melding: "quotum", "overbelast" (HTTP 500/502/503, drukte bij de dienst),
+    /// "te veel" (HTTP 429 zonder quotum), "time-out" (geen antwoord op tijd, HTTP 504) of "netwerk" (geen verbinding).
+    /// </summary>
+    public static string Cause(Exception e)
+    {
+        if (IsQuota(e)) return "quotum";
+        var all = e.ToString().Replace("Netwerkfout of time-out", "");      // vaste tekst voor elke netwerkfout: niet meetellen
+        if (Regex.IsMatch(all, @"HTTP 50[023]\b|UNAVAILABLE|overloaded|high demand", RegexOptions.IgnoreCase)) return "overbelast";
+        if (Regex.IsMatch(all, @"HTTP 429\b|RESOURCE_EXHAUSTED|rate limit", RegexOptions.IgnoreCase)) return "te veel";
+        if (Regex.IsMatch(all, @"HTTP 504\b|time-?out|timed out|TaskCanceled|DEADLINE_EXCEEDED", RegexOptions.IgnoreCase)) return "time-out";
+        return "netwerk";
+    }
+
+    /// <summary>Korte uitleg bij <see cref="Cause"/>, zonder een oorzaak te beweren die niet vaststaat.</summary>
+    public static string CauseText(string? cause, string service = "Gemini") => cause switch
+    {
+        "quotum" => $"{service} weigert: tegoed of quotum op",
+        "overbelast" => $"{service} is overbelast (drukte bij de dienst, HTTP 503)",
+        "te veel" => $"{service} weigert tijdelijk: te veel aanvragen (HTTP 429)",
+        "time-out" => $"{service} antwoordt niet op tijd (time-out)",
+        _ => $"Geen verbinding met {service}",
+    };
 }
 
 /// <summary>
