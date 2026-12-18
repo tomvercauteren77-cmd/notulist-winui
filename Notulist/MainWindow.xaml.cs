@@ -1357,11 +1357,10 @@ public sealed partial class MainWindow : Window
         // kopje in de eigen notities, zodat je notities per agendapunt staan
         // (een subpunt krijgt een kleiner kopje onder zijn hoofdpunt)
         var notes = NotesBox.Text.Replace("\r\n", "\n").Replace('\r', '\n');
-        var head = idx < _agendaShown.Count && _agendaShown[idx].Level > 0 ? "### " + _agendaShown[idx].Text : "## " + item;
-        if (!notes.Split('\n').Any(l => l.Trim() == head))
+        var point = idx < _agendaShown.Count ? _agendaShown[idx] : new AgendaItem(item, 0, "");
+        if (Parse.NotesWithAgendaHeading(notes, point) is string updated)
         {
-            var sep = notes.Trim() == "" ? "" : notes.EndsWith('\n') ? "\n" : "\n\n";
-            NotesBox.Text = notes + sep + head + "\n";
+            NotesBox.Text = updated;
             NotesBox.SelectionStart = NotesBox.Text.Length;
         }
         SetStatus($"Agendapunt: {item}");

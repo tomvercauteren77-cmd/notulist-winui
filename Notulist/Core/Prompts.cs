@@ -286,6 +286,32 @@ public static class Parse
         catch { return ([], []); }
     }
 
+    /// <summary>
+    /// Kopje voor een agendapunt onderaan de notities: "## punt", of voor een subpunt "### subpunt" onder "## hoofdpunt".
+    /// Staat het kopje er al (een subpunt: in het laatste stuk van zijn hoofdpunt), dan null. Hetzelfde subpunt onder een
+    /// ander hoofdpunt krijgt wel een eigen kopje.
+    /// </summary>
+    public static string? NotesWithAgendaHeading(string notes, AgendaItem a)
+    {
+        var lines = notes.Split('\n').Select(l => l.Trim()).ToList();
+        string add;
+        if (a.Level == 0)
+        {
+            if (lines.Contains("## " + a.Text)) return null;
+            add = "## " + a.Text;
+        }
+        else
+        {
+            var p = lines.LastIndexOf("## " + a.Parent);
+            var end = p < 0 ? -1 : lines.FindIndex(p + 1, l => l.StartsWith("## "));
+            if (p >= 0 && lines.Skip(p + 1).Take((end < 0 ? lines.Count : end) - p - 1).Contains("### " + a.Text)) return null;
+            // het hoofdpunt is het laatste kopje: subpunt eronder; anders eerst het hoofdpunt opnieuw (notities in tijdsvolgorde)
+            add = p >= 0 && end < 0 ? "### " + a.Text : "## " + a.Parent + "\n\n### " + a.Text;
+        }
+        var sep = notes.Trim() == "" ? "" : notes.EndsWith('\n') ? "\n" : "\n\n";
+        return (notes.Trim() == "" ? "" : notes) + sep + add + "\n";
+    }
+
     /// <summary>Alleen de hoofdpunten van de agenda.</summary>
     public static List<string> Agenda(string text) => AgendaItems(text).Where(i => i.Level == 0).Select(i => i.Text).ToList();
 
@@ -298,44 +324,65 @@ public static class Parse
     {
         var found = new List<(int Level, string Text)>();
         var lines = text.Replace("\r", "").Split('\n').Select(l => l.Replace("\t", "    ")).Where(l => l.Trim() != "").ToList();
-        bool top = false;                       // er staat al een hoofdpunt dat geen opsommingsteken is
+        static int Indent(string s) => s.Length - s.TrimStart().Length;
+        // Niveaus zijn relatief: de kleinste inspringing van de "- punten" en het kleinste aantal # van de koppen is het
+        // hoofdniveau. Een kop "Agenda" (of Dagorde, ...) is de titel boven de punten, geen agendapunt.
+        var container = new Regex(@"^(agenda|dagorde|agendapunten|programma)\b", RegexOptions.IgnoreCase);
+        var heads = new Regex(@"^(#{1,4})\s*(\d+(?:\.\d+)*[.)]?\s+.+)$|^(#{2,4})\s+(.+)$");
+        var bulletIndents = lines.Where(l => Regex.IsMatch(l.Trim(), @"^[-*]\s+\S")).Select(Indent).ToList();
+        var baseIndent = bulletIndents.Count > 0 ? bulletIndents.Min() : 0;
+        var headLevels = lines.Select(l => heads.Match(l.Trim())).Where(m => m.Success)
+            .Select(m => m.Groups[1].Success ? (m.Groups[1].Length, m.Groups[2].Value) : (m.Groups[3].Length, m.Groups[4].Value))
+            .Where(h => !container.IsMatch(h.Item2)).Select(h => h.Item1).ToList();
+        var baseHead = headLevels.Count > 0 ? headLevels.Min() : 0;
+        var topNums = new HashSet<string>();     // nummers van de hoofdpunten ("3."), zodat "3.1" een subpunt wordt
+        bool SubNumber(string item) => Regex.Match(item, @"^(\d+)\.\d+") is { Success: true } n && topNums.Contains(n.Groups[1].Value);
+        bool top = false;                        // net een genummerd hoofdpunt of subpunt: een opsommingsteken is een subpunt
         foreach (var line in lines)
         {
-            var indent = line.Length - line.TrimStart().Length;
+            var indent = Indent(line);
             var l = line.Trim();
             if (l.StartsWith('>')) continue;
             int level;
             string item;
             Match m;
-            if ((m = Regex.Match(l, @"^(#{1,4})\s*(\d+(?:\.\d+)*[.)]?\s+.+)$")).Success || (m = Regex.Match(l, @"^(#{2,4})\s+(.+)$")).Success)
+            if ((m = heads.Match(l)).Success)
             {
-                item = m.Groups[2].Value;
-                level = m.Groups[1].Length >= 3 || Regex.IsMatch(item, @"^\d+\.\d+") ? 1 : 0;
+                var (hashes, text0) = m.Groups[1].Success ? (m.Groups[1].Length, m.Groups[2].Value) : (m.Groups[3].Length, m.Groups[4].Value);
+                if (container.IsMatch(text0)) { top = false; continue; }
+                item = text0;
+                level = hashes > baseHead || SubNumber(item) ? 1 : 0;
             }
             else if ((m = Regex.Match(l, @"^[-*]\s+(.+)$")).Success)
             {
                 item = m.Groups[1].Value;
-                level = indent >= 2 || Regex.IsMatch(item, @"^\d+\.\d+\s") ? 1 : 0;
+                level = indent >= baseIndent + 2 || SubNumber(item) ? 1 : 0;
             }
             else if ((m = Regex.Match(l, @"^(\d+(?:\.\d+)*)[.)]?\s+.+$")).Success)
             {
                 item = l;
-                level = m.Groups[1].Value.Contains('.') || indent >= 2 ? 1 : 0;
+                level = SubNumber(item) ? 1 : 0;
             }
             else if ((m = Regex.Match(l, @"^[•◦▪‣·o]\s+(.+)$")).Success)
             {
                 item = m.Groups[1].Value;
                 level = top ? 1 : 0;
             }
-            else continue;
+            else { top = false; continue; }     // gewone tekst (bv. "Aanwezig:") beëindigt de lijst
             item = Regex.Replace(item, "[*_`]", "").Trim();
             if (item == "" || Regex.IsMatch(item, @"^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$")) continue;
-            if (level == 0 && !Regex.IsMatch(l, @"^[•◦▪‣·o]\s")) top = true;
+            var bullet = Regex.IsMatch(l, @"^[•◦▪‣·o]\s");
+            if (level == 0 && !bullet)
+            {
+                top = true;
+                if (Regex.Match(item, @"^(\d+)[.)]?\s") is { Success: true } tn) topNums.Add(tn.Groups[1].Value);
+            }
             found.Add((level, item));
         }
         if (found.Count == 0)
             found = lines.Skip(1).Select(l => l.Trim())
-                .Where(l => !l.StartsWith('>') && !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120)
+                .Where(l => !l.StartsWith('>') && !Regex.IsMatch(l, @"^(Dia \d+\b|Agendapunten:)")   // achtergrond van een presentatie
+                            && !Regex.IsMatch(l, @"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}") && l.Length < 120)
                 .Select(l => (0, l)).ToList();
         var items = new List<AgendaItem>();
         string? parent = null;

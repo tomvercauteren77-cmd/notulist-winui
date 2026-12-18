@@ -141,6 +141,36 @@ Check(back.Contains("# Titel") && back.Contains("Tekst met vet & <tekens>.") && 
     Check(tt == "1. Gebed | 2. Project | > Stand van zaken | > Opvolging | 3. Varia | > 3.1 Datum volgende vergadering",
           "Tekst: opsommingstekens onder genummerde punten en 3.1 zijn subpunten: " + tt);
     Check(Tree(Parse.AgendaItems("• Opening\n• Budget\n• Varia")) == "Opening | Budget | Varia", "Tekst: alleen opsommingstekens = hoofdpunten");
+    // codereview 2.13.0: geen valse subpunten
+    foreach (var (txt, want, what) in new[] {
+        ("Agenda\n  - Opening\n  - Budget\n  - Varia", "Opening | Budget | Varia", "allemaal even ver ingesprongen = hoofdpunten"),
+        ("Agenda\n1.1 Opening\n1.2 Budget\n1.3 Varia", "1.1 Opening | 1.2 Budget | 1.3 Varia", "1.1 zonder punt 1 = hoofdpunt"),
+        ("## Agenda\n### Opening\n### Budget\n### Varia", "Opening | Budget | Varia", "kop Agenda is de titel, ### eronder hoofdpunten"),
+        ("Agenda\n1. Opening\n2. Budget\n\nAanwezig:\n• Alice\n• Bob\n\n3. Varia", "1. Opening | 2. Budget | Alice | Bob | 3. Varia", "gewone tekst beëindigt de lijst"),
+        ("Agendapunten:\n\nDia 1\n> tekst\n\nDia 2\n> tekst", "", "presentatie zonder titels geeft geen punten Dia 1, Dia 2"),
+        ("## 1 Opening\n## 2 Budget\n### 2.1 Investeringen\n## 3 Varia", "1 Opening | 2 Budget | > 2.1 Investeringen | 3 Varia", "koppen met nummers"),
+    })
+    {
+        var got = Tree(Parse.AgendaItems(txt));
+        Check(got == want, "Tekst: " + what + ": " + got);
+    }
+    foreach (var (f, want) in new[] {
+        ("agenda-niveau2.pptx", "Status | > werkgroep A | > werkgroep B | Beslissingen | Varia"),   // alles op niveau 2; sectie Beslissingen; "- datum"
+        ("genummerde-titels.pptx", "01 Status | 02 Status | 03 Varia"),
+        ("zonder-titels.pptx", ""),
+        ("lijst-onderbroken.docx", "Opening | Budget | Praktisch | Bijlage"),                            // opsomming na een lege regel
+    })
+    {
+        var got = Tree(Parse.AgendaItems(DocxIO.ReadDocument(Path.Combine(fx, f))));
+        Check(got == want, "Bestand " + f + ": " + got);
+    }
+    var nh = Parse.NotesWithAgendaHeading("", new AgendaItem("Planning", 1, "Project A"))!;
+    nh = Parse.NotesWithAgendaHeading(nh, new AgendaItem("Project B", 0, ""))!;
+    nh = Parse.NotesWithAgendaHeading(nh, new AgendaItem("Planning", 1, "Project B"))!;
+    Check(nh == "## Project A\n\n### Planning\n\n## Project B\n\n### Planning\n"
+          && Parse.NotesWithAgendaHeading(nh, new AgendaItem("Planning", 1, "Project B")) is null
+          && Parse.NotesWithAgendaHeading(nh, new AgendaItem("Project A", 0, "")) is null,
+          "Notities: subpunt met dezelfde naam onder een ander hoofdpunt krijgt een eigen kopje: " + nh.Replace("\n", "/"));
     string? oud = null;
     var ppt = Path.Combine(dir, "oud.ppt");
     File.WriteAllBytes(ppt, [1, 2, 3]);

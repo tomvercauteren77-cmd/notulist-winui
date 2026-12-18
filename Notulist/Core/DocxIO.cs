@@ -35,19 +35,33 @@ public static class DocxIO
     {
         var li = new ListInfo();
         if (z.GetEntry("word/numbering.xml") is not { } e) return li;
-        XDocument d;
-        using (var s = e.Open()) d = XDocument.Load(s);
-        var abs = new Dictionary<string, Dictionary<int, string>>();
-        foreach (var a in d.Root!.Elements(W + "abstractNum"))
+        try
         {
-            var lv = new Dictionary<int, string>();
-            foreach (var l in a.Elements(W + "lvl"))
-                lv[(int?)l.Attribute(W + "ilvl") ?? 0] = (string?)l.Element(W + "numFmt")?.Attribute(W + "val") ?? "";
-            abs[(string?)a.Attribute(W + "abstractNumId") ?? ""] = lv;
+            XDocument d;
+            using (var s = e.Open()) d = XDocument.Load(s);
+            var abs = new Dictionary<string, Dictionary<int, string>>();
+            foreach (var a in d.Root!.Elements(W + "abstractNum"))
+            {
+                var lv = new Dictionary<int, string>();
+                foreach (var l in a.Elements(W + "lvl"))
+                    lv[(int?)l.Attribute(W + "ilvl") ?? 0] = (string?)l.Element(W + "numFmt")?.Attribute(W + "val") ?? "";
+                abs[(string?)a.Attribute(W + "abstractNumId") ?? ""] = lv;
+            }
+            foreach (var n in d.Root!.Elements(W + "num"))
+            {
+                var numId = (string?)n.Attribute(W + "numId") ?? "";
+                if ((string?)n.Element(W + "abstractNumId")?.Attribute(W + "val") is { } aid && abs.TryGetValue(aid, out var lv))
+                    foreach (var (ilvl, fmt) in lv) li.Fmt[(numId, ilvl)] = fmt;
+                // een lijst kan een niveau overschrijven (bv. opsomming i.p.v. nummering)
+                foreach (var o in n.Elements(W + "lvlOverride"))
+                    if (o.Element(W + "lvl")?.Element(W + "numFmt")?.Attribute(W + "val") is { } f)
+                        li.Fmt[(numId, (int?)o.Attribute(W + "ilvl") ?? 0)] = f.Value;
+            }
         }
-        foreach (var n in d.Root!.Elements(W + "num"))
-            if ((string?)n.Element(W + "abstractNumId")?.Attribute(W + "val") is { } aid && abs.TryGetValue(aid, out var lv))
-                foreach (var (ilvl, fmt) in lv) li.Fmt[((string?)n.Attribute(W + "numId") ?? "", ilvl)] = fmt;
+        catch (Exception ex) when (ex is System.Xml.XmlException or InvalidDataException or IOException or FormatException)
+        {
+            li.Fmt.Clear();   // lijstopmaak is alleen een hulp: zonder lezen we de tekst gewoon zonder niveaus
+        }
         return li;
     }
 
@@ -78,17 +92,19 @@ public static class DocxIO
             if (ch.Name == W + "p")
             {
                 var t = ParaText(ch);
-                if (t == "") continue;
+                if (t == "") { li.NumberedTop = false; continue; }   // een lege regel beëindigt de lijst
                 var pre = ParaPrefix(ch, li);
                 if (pre.EndsWith("- ")) t = t.TrimStart('•', '·', '-', '–', ' ', '\t', ' ');
                 outl.Add(pre + t);
             }
             else if (ch.Name == W + "tbl")
             {
-                foreach (var tr in ch.Descendants(W + "tr"))
+                li.NumberedTop = false;
+                // alleen de rijen van deze tabel; een tabel in een cel komt als tekst in die cel (niet nog eens apart)
+                foreach (var tr in ch.Descendants(W + "tr").Where(r => r.Ancestors(W + "tbl").First() == ch))
                 {
                     var cells = tr.Elements(W + "tc")
-                        .Select(tc => string.Join(" ", tc.Descendants(W + "p").Select(ParaText)).Trim()).ToList();
+                        .Select(tc => string.Join(" ", tc.Descendants(W + "p").Select(ParaText).Where(x => x != "")).Trim()).ToList();
                     if (cells.Any(c => c != "")) outl.Add("| " + string.Join(" | ", cells) + " |");
                 }
                 outl.Add("");
@@ -205,21 +221,37 @@ public static class DocxIO
     public static string ReadPresentation(string path)
     {
         var slides = ReadSlides(path);
-        var agenda = slides.FindIndex(s => AgendaTitle.IsMatch(s.Title) && s.Lines.Count(l => l.Level == 0) >= 2);
+        // niveaus op een agendadia relatief aan het laagste niveau (sommige sjablonen zetten alles op niveau 1)
+        static List<(int Level, string Text)> Rel(Slide s)
+        {
+            var min = s.Lines.Count > 0 ? s.Lines.Min(l => l.Level) : 0;
+            return s.Lines.Select(l => (l.Level - min, l.Text)).ToList();
+        }
+        var agenda = slides.FindIndex(s => AgendaTitle.IsMatch(s.Title) && Rel(s).Count(l => l.Level == 0) >= 2);
         var items = new List<(string Text, List<string> Subs)>();
         if (agenda >= 0)
         {
-            foreach (var (lvl, t) in slides[agenda].Lines)
+            foreach (var (lvl, t) in Rel(slides[agenda]))
                 if (lvl == 0) items.Add((StripNumber(t), new()));
                 else if (items.Count > 0) items[^1].Subs.Add(StripNumber(t));
             if (items.Count <= 5 && items.All(x => x.Subs.Count == 0))
-                foreach (var (text, subs) in items)
+            {
+                // de dia's na de agenda in volgorde: een dia "02 Beslissingen" begint de sectie van dat punt;
+                // "Status: werkgroep" telt alleen in de sectie Status (of zolang er nog geen sectie begonnen is)
+                var keys = items.Select(x => Key(x.Text)).ToList();
+                var found = items.Select(_ => new List<string>()).ToList();
+                int? section = null;
+                for (int i = agenda + 1; i < slides.Count; i++)
                 {
-                    var found = new List<string>();
-                    for (int i = agenda + 1; i < slides.Count; i++)
-                        if (SubOf(slides[i].Title, Key(text)) is string sub && !found.Contains(sub)) found.Add(sub);
-                    if (found.Count >= 2) subs.AddRange(found);
+                    var tk = Key(slides[i].Title);
+                    if (keys.IndexOf(tk) is int ix and >= 0) { section = ix; continue; }
+                    for (int k = 0; k < items.Count; k++)
+                        if ((section is null || section == k) && SubOf(slides[i].Title, keys[k]) is string sub && !found[k].Contains(sub))
+                            found[k].Add(sub);
                 }
+                for (int k = 0; k < items.Count; k++)
+                    if (found[k].Count >= 2) items[k].Subs.AddRange(found[k]);
+            }
         }
         else
             for (int i = 0; i < slides.Count; i++)
@@ -230,9 +262,11 @@ public static class DocxIO
                 {
                     if (!items[^1].Subs.Contains(sub)) items[^1].Subs.Add(sub);
                 }
-                else if (!items.Any(x => Key(x.Text) == Key(s.Title))) items.Add((s.Title, new()));
+                // herhaalde titel (bv. "Budget" over twee dia's) één keer; "01 Status" en "02 Status" blijven apart
+                else if (!items.Any(x => SameTitle(x.Text, s.Title))) items.Add((s.Title, new()));
             }
-        var outl = new List<string> { "Agendapunten:" };
+        var outl = new List<string>();
+        if (items.Count > 0) outl.Add("Agendapunten:");
         foreach (var (text, subs) in items)
         {
             outl.Add("- " + text);
@@ -260,8 +294,15 @@ public static class DocxIO
     {
         var m = Regex.Match(title, @"^(.+?)\s*(?::|\s[–-]\s)\s*(.+)$");
         if (!m.Success || key == "" || Key(m.Groups[1].Value) != key) return null;
-        var sub = TrailingDate.Replace(m.Groups[2].Value, "").Trim();
+        var sub = Regex.Replace(TrailingDate.Replace(m.Groups[2].Value, ""), @"[\s:–\-]+$", "").Trim();   // "werkgroep A - 04/12/2026"
         return sub == "" ? null : sub;
+    }
+
+    /// <summary>Zelfde diatitel: zonder datum en hoofdletters, maar met het nummer vooraan.</summary>
+    static bool SameTitle(string a, string b)
+    {
+        static string N(string t) => Regex.Replace(Regex.Replace(TrailingDate.Replace(t.Trim(), ""), @"[\s:–\-]+$", ""), @"\s+", " ").ToLowerInvariant();
+        return N(a) == N(b);
     }
 
     // "1. Opening" en "1) Opening" blijven herkenbaar als genummerd punt; een opsommingsteken valt weg

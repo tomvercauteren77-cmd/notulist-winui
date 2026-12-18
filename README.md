@@ -26,6 +26,15 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## 2.13.1: codereview agenda
+
+- Geen valse subpunten meer bij een agenda die volledig ingesprongen is, "1.1" zonder punt 1, een kop "Agenda" boven
+  de punten, of opsommingen na gewone tekst; dia's zonder titel geven geen punten "Dia 1".
+- PowerPoint: agendadia met alles op een lager niveau, secties ("Status: ..." alleen in de sectie Status),
+  "01 Status" en "02 Status" apart. Word: lijst na een lege regel of tabel, lijstoverschrijvingen, beschadigde
+  lijstopmaak, tabellen in tabellen.
+- Notities: hetzelfde subpunt onder een ander hoofdpunt krijgt een eigen kopje.
+
 ## Nieuw in 2.13.0: agenda met subpunten
 
 - **Twee niveaus**: subpunten uit Word (opsomming onder genummerde punten, lijstniveaus), tekst ("3.1", ingesprongen,
