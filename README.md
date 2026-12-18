@@ -26,6 +26,17 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## 2.16.1: drie codereviewrondes (ChatGPT) op 2.16.0
+
+- Zonder live-transcriptie blijft live ook echt uit: de keuze staat meteen in info.json (herstel na een crash zette
+  live anders weer aan), en Opnieuw, geredde audio of herstel sturen niets live; de assistent gaat dan uit.
+- De eindtranscriptie gaat altijd voor: een live-antwoord dat later terugkomt wordt niet gebruikt; sluiten of
+  heropenen zet stukken niet terug in de wachtrij; ook oude vergaderingen tonen "staat in de eindtranscriptie".
+- Live-tabblad: eigen meldingen zonder live-transcriptie, en "afgesloten" ook bij een heropende vergadering.
+- Live-achterstand: een stuk wordt hoogstens 3 keer uitgesteld; het tijdstip van binnenkomst overleeft een crash.
+- Verbruik telt elke echte Gemini-aanvraag (ook nieuwe pogingen), wordt tussendoor bewaard en ook bij een mislukte
+  verwerking.
+
 ## Nieuw in 2.16.0: praktijktest online vergadering
 
 Na een online vergadering van 40 minuten waarin Gemini traag antwoordde (503, 40-90 s per stuk):
