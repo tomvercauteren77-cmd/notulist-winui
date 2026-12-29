@@ -26,6 +26,15 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## 2.16.2: Gemini-veiligheidsfilter (finishReason SAFETY)
+
+- Elke Gemini-aanvraag zet de instelbare veiligheidsfilters uit; vergaderingen over gevoelige zaken (geweld, misbruik,
+  scheldwoorden, persoonsgegevens) worden gewoon uitgeschreven. De vaste filters van Google blijven gelden.
+- Weigert Gemini toch een antwoord, dan volgen twee nieuwe pogingen met een hogere temperatuur.
+- Eindtranscriptie: een geweigerd deel wordt stuk per stuk opnieuw uitgeschreven; alleen een stuk dat geweigerd blijft,
+  krijgt de live-tekst, met een Let op-regel.
+- Samenvatting of verslag geweigerd: de melding raadt Claude of ChatGPT als schrijver aan.
+
 ## 2.16.1: drie codereviewrondes (ChatGPT) op 2.16.0
 
 - Zonder live-transcriptie blijft live ook echt uit: de keuze staat meteen in info.json (herstel na een crash zette
