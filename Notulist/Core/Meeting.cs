@@ -921,8 +921,35 @@ public class Meeting
         Exception? setupError = null;     // sleutel/model fout: alle delen zouden zo mislukken
         string? firstError = null;
 
+        // Eén deel (of één stuk) uitschrijven met het eindmodel; nagekeken tegen de gemeten spraak.
+        async Task<(string Txt, string Kind)> Transcribe(List<Chunk> g)
+        {
+            using var ms = new MemoryStream();
+            foreach (var c in g) ms.Write(Util.ReadPcmFile(ChunkPath(c.Seq)));
+            var wav = Util.WavBytes(Util.Normalize(ms.ToArray()));
+            string txt, kind = "ok";
+            var tags = TagsOf(g);
+            var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
+                Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName),
+                thinking: 1024, timeoutSec: 300, maxTokens: 32000,
+                onRequest: () => { lock (_lock) { _finalCalls++; _finalAudio += g.Sum(c => c.Dur); } UsageChanged(); }), "Transcriptie");
+            // tegen de gemeten spraak nakijken: een leeg antwoord bij spraak is een mislukking; leeg of veel tekst bij
+            // bijna geen spraak is stilte (een lange stilte na de laatste spreker is geen ontbrekend stuk)
+            var speech = g.All(c => c.Speech >= 0) ? g.Sum(c => c.Speech) : -1;
+            var (chk, ck, why, gone) = Util.CheckTranscript(t, speech);
+            if (ck == "leeg") throw new AiException("leeg antwoord voor een deel met spraak");
+            if (why != null) Log.Write($"eindtranscriptie {Util.FmtT(g[0].Start)}: {ck} ({why})");
+            // weggelaten tekst blijft zichtbaar als citaat (regels met ">" gaan niet mee naar het verslag)
+            txt = ck == "weggelaten" ? chk + "\n> *Weggelaten, vermoedelijk verzonnen (bijna geen spraak gemeten):* " + gone!.Replace("\n", " / ")
+                : ck == "stil" || chk == "[stilte]" ? chk : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
+            if (ck != "ok") kind = ck;
+            if (finish == "MAX_TOKENS") kind = "afgekapt";
+            return (txt, kind);
+        }
+
         // Kind per deel: "ok", "afgekapt" (Gemini stopte op de maximale lengte), "live" (eindverwerking mislukt, live-tekst
-        // gebruikt) of "ontbreekt" (mislukt en ook geen live-tekst). Alles behalve "ok" komt zichtbaar in transcriptie.md.
+        // gebruikt), "geweigerd" (de veiligheidsfilter weigerde een of meer stukken: daar de live-tekst) of "ontbreekt"
+        // (mislukt en ook geen live-tekst). Alles behalve "ok" komt zichtbaar in transcriptie.md.
         async Task<(double Start, double End, string Text, string Kind)> Run(List<Chunk> g)
         {
             await gate.WaitAsync();
@@ -930,28 +957,39 @@ public class Meeting
             try
             {
                 if (Volatile.Read(ref setupError) != null) return (g[0].Start, end, "", "live");   // wordt toch niet gebruikt
-                using var ms = new MemoryStream();
-                foreach (var c in g) ms.Write(Util.ReadPcmFile(ChunkPath(c.Seq)));
-                var wav = Util.WavBytes(Util.Normalize(ms.ToArray()));
                 string txt, kind = "ok";
                 try
                 {
-                    var tags = TagsOf(g);
-                    var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
-                        Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName),
-                        thinking: 1024, timeoutSec: 300, maxTokens: 32000,
-                        onRequest: () => { lock (_lock) { _finalCalls++; _finalAudio += g.Sum(c => c.Dur); } UsageChanged(); }), "Transcriptie");
-                    // tegen de gemeten spraak nakijken: een leeg antwoord bij spraak is een mislukking; leeg of veel tekst bij
-                    // bijna geen spraak is stilte (een lange stilte na de laatste spreker is geen ontbrekend stuk)
-                    var speech = g.All(c => c.Speech >= 0) ? g.Sum(c => c.Speech) : -1;
-                    var (chk, ck, why, gone) = Util.CheckTranscript(t, speech);
-                    if (ck == "leeg") throw new AiException("leeg antwoord voor een deel met spraak");
-                    if (why != null) Log.Write($"eindtranscriptie {Util.FmtT(g[0].Start)}: {ck} ({why})");
-                    // weggelaten tekst blijft zichtbaar als citaat (regels met ">" gaan niet mee naar het verslag)
-                    txt = ck == "weggelaten" ? chk + "\n> *Weggelaten, vermoedelijk verzonnen (bijna geen spraak gemeten):* " + gone!.Replace("\n", " / ")
-                        : ck == "stil" || chk == "[stilte]" ? chk : Util.ApplyGlossary(Util.CleanTranscript(chk, SpeakerNames()), Glossary);
-                    if (ck != "ok") kind = ck;
-                    if (finish == "MAX_TOKENS") kind = "afgekapt";
+                    try
+                    {
+                        (txt, kind) = await Transcribe(g);
+                    }
+                    catch (Exception e) when (AiException.IsBlocked(e) && g.Count > 1)
+                    {
+                        // de veiligheidsfilter weigerde het hele deel: stuk per stuk opnieuw, zodat alleen het stuk dat de
+                        // filter raakt de live-tekst krijgt (of zichtbaar ontbreekt)
+                        Log.Write($"eindtranscriptie {Util.FmtT(g[0].Start)}: {e.Message} - stuk per stuk opnieuw");
+                        var pieces = new List<string>();
+                        int refused = 0;
+                        foreach (var c in g)
+                        {
+                            try
+                            {
+                                var (pt, pk) = await Transcribe(new List<Chunk> { c });
+                                if (pt != "[stilte]") pieces.Add(pt);
+                                if (pk is "afgekapt" or "verdacht" && kind == "ok") kind = pk;
+                            }
+                            catch (Exception pe) when (AiException.IsBlocked(pe))
+                            {
+                                refused++;
+                                Log.Write($"eindtranscriptie {Util.FmtT(c.Start)}: stuk geweigerd, " + (c.Text != "" ? "live-tekst gebruikt" : "geen live-tekst"));
+                                pieces.Add(c.Text != "" ? c.Text : $"[geweigerd door de veiligheidsfilter van Gemini: {Util.FmtT(c.Start)}–{Util.FmtT(c.Start + c.Dur)}]");
+                            }
+                        }
+                        if (refused == g.Count) throw;     // niets gelukt: zoals elk mislukt deel (live-tekst voor het hele deel)
+                        txt = pieces.Count > 0 ? string.Join("\n", pieces) : "[stilte]";
+                        if (refused > 0) kind = "geweigerd";
+                    }
                 }
                 catch (Exception e) when (AiException.IsSetup(e))
                 {
@@ -999,6 +1037,7 @@ public class Meeting
         Count("live", "alleen als live-tekst (eindverwerking mislukt)");
         Count("ontbreekt", "zonder tekst (verwerking mislukt)");
         Count("afgekapt", "afgekapt");
+        Count("geweigerd", "deels geweigerd door de veiligheidsfilter van Gemini (daar staat de live-tekst)");
         Count("verdacht", "onzeker (meer tekst dan bij de gemeten spraak past, of herhaalde zinnen; controleer de opname)");
         if (issues.Count > 0)
             md.Append($"{IncompleteMark} de transcriptie is onvolledig of onzeker: {string.Join("; ", issues)}. Kies Opnieuw transcriberen om het nog eens te proberen.\n\n");
@@ -1008,7 +1047,7 @@ public class Meeting
                       "(er werd bijna geen spraak gemeten; de tekst staat als citaat bij dat deel). Beluister die stukken bij twijfel.*\n\n");
         foreach (var (start, end, txt, kind) in parts)
         {
-            md.Append($"**[{Util.FmtT(start)}]**{kind switch { "live" => "  *(live-tekst)*", "afgekapt" => "  *(afgekapt)*", "verdacht" => "  *(onzeker)*", "ruis" => "  *(geen spraak herkend, wel geluid)*", _ => "" }}\n\n");
+            md.Append($"**[{Util.FmtT(start)}]**{kind switch { "live" => "  *(live-tekst)*", "geweigerd" => "  *(deels live-tekst: Gemini weigerde een stuk)*", "afgekapt" => "  *(afgekapt)*", "verdacht" => "  *(onzeker)*", "ruis" => "  *(geen spraak herkend, wel geluid)*", _ => "" }}\n\n");
             if (kind == "ontbreekt")
                 md.Append($"[ontbreekt: {Util.FmtT(start)}–{Util.FmtT(end)} kon niet getranscribeerd worden]\n\n");
             else
@@ -1103,8 +1142,18 @@ public class Meeting
         else
         {
             Progress("bezig", $"{label} schrijven…");
-            var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("summary_model"), new JsonArray(Gemini.Text(prompt)),
+            (string t, string finish) = ("", "");
+            try
+            {
+                (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("summary_model"), new JsonArray(Gemini.Text(prompt)),
                                                            temperature: 0.2, thinking: 4096, timeoutSec: 300, maxTokens: 32000), label);
+            }
+            catch (Exception e) when (AiException.IsBlocked(e))
+            {
+                // nooit stilzwijgend naar een andere dienst: de gebruiker kiest zelf een andere schrijver
+                throw new AiException($"{label}: {e.Message}. Kies bij Instellingen Claude of ChatGPT als schrijver " +
+                                      "en probeer opnieuw; die beoordelen gevoelige onderwerpen anders.", blocked: true);
+            }
             text = finish == "MAX_TOKENS" ? t + Claude.Truncated : t;
         }
         if (text.Trim() == "") throw new AiException($"{label}: de AI gaf een leeg antwoord; er is niets bewaard. Probeer opnieuw.");

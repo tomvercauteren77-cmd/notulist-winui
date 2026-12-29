@@ -807,7 +807,7 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
         ? Interlocked.Increment(ref call) switch
           {
               1 => ("An: begin van een lang deel", "MAX_TOKENS"),
-              2 => ("", "SAFETY"),
+              2 => ("", "OTHER"),
               _ => ("Ben: gewoon deel.", "STOP"),
           }
         : null;
@@ -833,6 +833,59 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     var emptyStop = await Gemini.Generate("m", new JsonArray(Gemini.Text("x")));
     Gemini.FakeResponse = null;
     Check(se?.Contains("PROHIBITED_CONTENT") == true && emptyStop == "", "Gemini: geweigerd antwoord is een fout, leeg met STOP mag (stilte)");
+
+    // SAFETY: veiligheidsinstellingen uit, nieuwe poging met hogere temperatuur, stuk per stuk bij een geweigerd deel
+    var sbody = JsonNode.Parse(Gemini.Body(new JsonArray(Gemini.Text("x")), 0, null, 100, false))!["safetySettings"]!.AsArray();
+    Check(sbody.Count == 5 && sbody.All(s => s!["threshold"]!.GetValue<string>() == "OFF") &&
+          sbody.Any(s => s!["category"]!.GetValue<string>() == "HARM_CATEGORY_SEXUALLY_EXPLICIT") &&
+          !Gemini.Body(new JsonArray(Gemini.Text("x")), 0, null, 100, false, safety: false).Contains("safetySettings"),
+          "Gemini: alle instelbare veiligheidsfilters uit in elke aanvraag");
+    int sc = 0;
+    Gemini.FakeResponse = (_, _) => Interlocked.Increment(ref sc) <= 2 ? ("", "SAFETY") : ("An: gelukt.", "STOP");
+    var sok = await Gemini.Generate("m", new JsonArray(Gemini.Text("x")));
+    var stemp = Gemini.LastFakeTemperature;
+    sc = 0;
+    Gemini.FakeResponse = (_, _) => { Interlocked.Increment(ref sc); return ("", "SAFETY"); };
+    AiException? sblk = null;
+    try { await Gemini.Generate("m", new JsonArray(Gemini.Text("x"))); } catch (AiException e) { sblk = e; }
+    Gemini.FakeResponse = null;
+    Check(sok == "An: gelukt." && stemp == 0.9 && sc == 3 && sblk is { Blocked: true } && sblk.Message.Contains("veiligheidsfilter") &&
+          !AiException.IsTransient(sblk) && !AiException.IsSetup(sblk),
+          $"Gemini SAFETY: twee nieuwe pogingen met hogere temperatuur ({stemp}), daarna een duidelijke fout ({sc} aanvragen)");
+
+    Config.Set("final_group_seconds", 60);
+    var sm = Recorded("Veiligheidsfilter", 18, 12);
+    await Idle(sm);
+    sm.Close();
+    var so = Meeting.Open(sm.Dir);
+    var nchunks = so.Snapshot().Chunks.Count(c => !c.Silent);
+    var seen = new List<string>();
+    Gemini.FakeResponse = (_, parts) =>
+    {
+        var d = parts.OfType<JsonObject>().LastOrDefault(o => o.ContainsKey("inlineData"))?["inlineData"]?["data"]?.GetValue<string>();
+        if (d == null) return null;
+        int idx;
+        lock (seen) { idx = seen.IndexOf(d); if (idx < 0) { seen.Add(d); idx = seen.Count - 1; } }
+        return idx <= 1 ? ("", "SAFETY") : ("Ben: stuk in orde.", "STOP");    // 0 = hele deel, 1 = eerste stuk
+    };
+    so.Finalize(null);
+    await Idle(so);
+    var smd = so.TranscriptMarkdown();
+    var swriter = Config.Str("writer");
+    Config.Set("writer", "gemini");
+    Gemini.FakeResponse = (_, parts) => parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData")) ? null : ("", "SAFETY");
+    so.Finalize("samenvatting");
+    await Idle(so);
+    var sfin = so.Snapshot().Final;
+    Config.Set("writer", swriter);
+    Gemini.FakeResponse = null;
+    Config.Set("final_group_seconds", Config.Default("final_group_seconds")!);
+    Check(nchunks >= 2 && smd.Contains("*(deels live-tekst: Gemini weigerde een stuk)*") && smd.Contains("Ben: stuk in orde.") &&
+          smd.Contains("(testmodus)") && smd.Contains("deels geweigerd door de veiligheidsfilter") && !smd.Contains("[ontbreekt:"),
+          $"Eindtranscriptie: geweigerd deel stuk per stuk opnieuw, alleen het geweigerde stuk krijgt de live-tekst ({nchunks} stukken)");
+    Check(sfin.Status == "fout" && sfin.Error?.Contains("Claude of ChatGPT") == true && !File.Exists(Path.Combine(so.Dir, "samenvatting.md")),
+          "Samenvatting door Gemini geweigerd: melding raadt Claude of ChatGPT aan, er wordt niets bewaard: " + sfin.Error);
+    so.Close();
 
     // NT04 quotum: 100 wachtende stukken, gedeelde pauze, beperkt aantal aanvragen, daarna alles verwerkt
     Breaker.Reset();

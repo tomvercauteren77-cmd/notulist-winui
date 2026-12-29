@@ -9,8 +9,17 @@ using Anthropic.Models.Beta.Messages;
 
 namespace Notulist;
 
-public class AiException(string message, bool transient = false, bool setup = false, bool quota = false) : Exception(message)
+public class AiException(string message, bool transient = false, bool setup = false, bool quota = false, bool blocked = false) : Exception(message)
 {
+    /// <summary>
+    /// Gemini weigerde het antwoord (veiligheidsfilter: SAFETY, PROHIBITED_CONTENT, BLOCKLIST, SPII, of de vraag zelf
+    /// geblokkeerd). Niet tijdelijk: opnieuw proberen met een hogere temperatuur of een kleiner stuk helpt soms.
+    /// </summary>
+    public bool Blocked { get; } = blocked;
+
+    public static bool IsBlocked(Exception e) =>
+        e is AiException { Blocked: true } || e.InnerException is { } i && IsBlocked(i);
+
     /// <summary>
     /// Tegoed of quotum op (HTTP 402, of 429 "exceeded your current quota"): ook tijdelijk (na opwaarderen of na een
     /// minuut gaat het weer), maar snel opnieuw proberen heeft geen zin en de gebruiker moet het weten.
@@ -203,6 +212,8 @@ public static class Gemini
 
     /// <summary>Alleen voor tests (testmodus): eigen antwoord per aanvraag (tekst, finishReason), of null voor het gewone.</summary>
     public static Func<string, JsonArray, (string Text, string Finish)?>? FakeResponse;
+    /// <summary>Alleen voor tests: de temperatuur van de laatste aanvraag met <see cref="FakeResponse"/>.</summary>
+    public static double LastFakeTemperature;
     /// <summary>Aantal aanvragen dat echt vertrok (ook in testmodus); niet geteld: wat de gedeelde pauze tegenhield.</summary>
     public static int Requests;
 
@@ -217,10 +228,65 @@ public static class Gemini
                                               CancellationToken ct = default, bool json = false, string? fake = null, Action? onRequest = null) =>
         (await GenerateFull(model, parts, temperature, thinking, timeoutSec, maxTokens, attempts, ct, json, fake, onRequest)).Text;
 
-    /// <summary>Als <see cref="Generate"/>, met de finishReason (STOP, MAX_TOKENS, ...).</summary>
+    /// <summary>Begin van de melding als de vraag zelf geweigerd werd: dan helpt een andere temperatuur niet.</summary>
+    const string PromptBlocked = "Gemini weigerde de vraag";
+
+    /// <summary>Temperaturen voor een nieuwe poging nadat de veiligheidsfilter van Gemini een antwoord weigerde.</summary>
+    public static readonly double[] BlockedRetryTemperatures = { 0.5, 0.9 };
+
+    /// <summary>
+    /// Als <see cref="Generate"/>, met de finishReason (STOP, MAX_TOKENS, ...). Weigert de veiligheidsfilter het antwoord,
+    /// dan volgen nog twee pogingen met een hogere temperatuur: de filter beoordeelt het gegenereerde antwoord, en een
+    /// andere formulering komt er vaak wel door. Lukt dat niet: een AiException met Blocked.
+    /// </summary>
     public static async Task<(string Text, string Finish)> GenerateFull(string model, JsonArray parts, double temperature = 0, int? thinking = null,
                                               int timeoutSec = 240, int maxTokens = 8192, int attempts = 4,
                                               CancellationToken ct = default, bool json = false, string? fake = null, Action? onRequest = null)
+    {
+        for (int i = 0; ; i++)
+        {
+            try
+            {
+                return await GenerateOnce(model, parts, temperature, thinking, timeoutSec, maxTokens, attempts, ct, json, fake, onRequest);
+            }
+            catch (AiException e) when (e.Blocked && i < BlockedRetryTemperatures.Length && !e.Message.StartsWith(PromptBlocked))
+            {
+                temperature = Math.Max(temperature, BlockedRetryTemperatures[i]);
+                Log.Write($"{model}: {e.Message} - nieuwe poging met temperatuur {temperature:0.0}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Veiligheidsinstellingen voor elke aanvraag: alle instelbare filters uit. Notulist schrijft uit wat er gezegd is,
+    /// ook als dat over geweld, misbruik of andere gevoelige zaken gaat (bv. een melding in een werkgroep integriteit).
+    /// De filters die Google niet laat uitzetten (o.a. kinderbescherming) blijven gelden.
+    /// </summary>
+    public static JsonArray SafetyOff() => new(
+        new[] { "HARASSMENT", "HATE_SPEECH", "SEXUALLY_EXPLICIT", "DANGEROUS_CONTENT", "CIVIC_INTEGRITY" }
+            .Select(c => (JsonNode)new JsonObject { ["category"] = "HARM_CATEGORY_" + c, ["threshold"] = "OFF" }).ToArray());
+
+    /// <summary>Modellen die de veiligheidsinstellingen weigerden (HTTP 400): voor die modellen zonder versturen.</summary>
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> NoSafety = new();
+
+    /// <summary>De aanvraag voor generateContent (publiek voor de tests).</summary>
+    public static string Body(JsonArray parts, double temperature, int? thinking, int maxTokens, bool json, bool safety = true)
+    {
+        var gen = new JsonObject { ["temperature"] = temperature, ["maxOutputTokens"] = maxTokens };
+        if (thinking is int tb) gen["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = tb };
+        if (json) gen["responseMimeType"] = "application/json";
+        var body = new JsonObject
+        {
+            ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = parts.DeepClone() }),
+            ["generationConfig"] = gen,
+        };
+        if (safety) body["safetySettings"] = SafetyOff();
+        return body.ToJsonString();
+    }
+
+    static async Task<(string Text, string Finish)> GenerateOnce(string model, JsonArray parts, double temperature, int? thinking,
+                                              int timeoutSec, int maxTokens, int attempts,
+                                              CancellationToken ct, bool json, string? fake, Action? onRequest)
     {
         var ticket = Breaker.Enter(Service);
         if (Fake)
@@ -236,7 +302,11 @@ public static class Gemini
             }
             if (FakeBadKey) throw new AiException("HTTP 400: API key not valid (testmodus)", setup: true);
             Breaker.Success(Service, ticket);
-            if (FakeResponse?.Invoke(model, parts) is { } r) return Finish(model, r.Text, r.Finish);
+            if (FakeResponse?.Invoke(model, parts) is { } r)
+            {
+                LastFakeTemperature = temperature;
+                return Finish(model, r.Text, r.Finish);
+            }
             if (fake != null) return (fake, "STOP");
             return (parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
                 ? "Onbekend: (testmodus) tekst."
@@ -244,14 +314,8 @@ public static class Gemini
         }
         var key = Keys.Gemini ?? throw new AiException("Geen Gemini API-sleutel. Vul hem in bij Instellingen.", setup: true);
         bool transient = false;
-        var gen = new JsonObject { ["temperature"] = temperature, ["maxOutputTokens"] = maxTokens };
-        if (thinking is int tb) gen["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = tb };
-        if (json) gen["responseMimeType"] = "application/json";
-        var body = new JsonObject
-        {
-            ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = parts.DeepClone() }),
-            ["generationConfig"] = gen,
-        }.ToJsonString();
+        bool safety = !NoSafety.ContainsKey(model);
+        var body = Body(parts, temperature, thinking, maxTokens, json, safety);
         var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
         string last = "";
         for (int attempt = 0; attempt < attempts; attempt++)
@@ -290,6 +354,16 @@ public static class Gemini
                         await Task.Delay(wait, ct);
                         continue;
                     }
+                    // een (ouder) model dat de veiligheidsinstellingen niet aanvaardt: zonder opnieuw, en voortaan zonder
+                    if (code == 400 && safety && txt.Contains("safety", StringComparison.OrdinalIgnoreCase))
+                    {
+                        NoSafety[model] = true;
+                        safety = false;
+                        body = Body(parts, temperature, thinking, maxTokens, json, false);
+                        Log.Write($"{model}: veiligheidsinstellingen geweigerd ({Trunc(last, 120)}) - opnieuw zonder");
+                        attempt--;
+                        continue;
+                    }
                     // ongeldige sleutel (400 API_KEY_INVALID), geen toegang (401/403) of onbekend model (404)
                     var setup = resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound ||
                                 resp.StatusCode == HttpStatusCode.BadRequest &&
@@ -298,6 +372,9 @@ public static class Gemini
                 }
                 Breaker.Success(Service, ticket);
                 var data = JsonNode.Parse(txt)!;
+                // de vraag zelf geblokkeerd (promptFeedback.blockReason): geen kandidaat
+                if (data["promptFeedback"]?["blockReason"]?.GetValue<string>() is { Length: > 0 } br)
+                    throw new AiException($"{PromptBlocked} (veiligheidsfilter, blockReason {br})", blocked: true);
                 var cand = data["candidates"]?[0]
                            ?? throw new AiException($"Geen antwoord van {model}: {Trunc(data["promptFeedback"]?.ToJsonString() ?? txt, 300)}");
                 var sb = new StringBuilder();
@@ -321,7 +398,8 @@ public static class Gemini
 
     /// <summary>
     /// Antwoord nakijken: STOP is in orde (ook zonder tekst: een stil stuk), MAX_TOKENS geeft de afgekapte tekst terug,
-    /// elke andere reden (SAFETY, RECITATION, PROHIBITED_CONTENT, OTHER, ...) is een fout: daar ontbreekt tekst.
+    /// een weigering van de veiligheidsfilter (SAFETY, PROHIBITED_CONTENT, BLOCKLIST, SPII, RECITATION) is een fout met Blocked,
+    /// elke andere reden (OTHER, ...) een gewone fout: daar ontbreekt tekst.
     /// </summary>
     static (string Text, string Finish) Finish(string model, string text, string finish)
     {
@@ -336,6 +414,9 @@ public static class Gemini
             Log.Write($"{model}: antwoord afgekapt (MAX_TOKENS), herhalingen verwijderd");
             return (Util.Dedupe(text), finish);
         }
+        if (finish is "SAFETY" or "PROHIBITED_CONTENT" or "BLOCKLIST" or "SPII" or "RECITATION" or "IMAGE_SAFETY")
+            throw new AiException($"Gemini weigerde het antwoord (veiligheidsfilter, finishReason {finish})" +
+                                  (text == "" ? "" : $"; {text.Length} tekens ontvangen"), blocked: true);
         if (finish != "STOP")
             throw new AiException($"{model} gaf geen volledig antwoord (finishReason {finish})" +
                                   (text == "" ? "" : $"; {text.Length} tekens ontvangen"));
