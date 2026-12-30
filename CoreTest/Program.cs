@@ -27,6 +27,15 @@ if (args.Length >= 1 && args[0] == "--controle")
     foreach (var p in rep.Problems) Console.WriteLine("probleem: " + p.Text + (p.ConfigKey != null ? $" [herstelbaar: {p.ConfigKey}]" : ""));
     return rep.Problems.Count == 0 && !rep.Offline ? 0 : 1;
 }
+// Nooit op de echte instellingen en vergaderingen draaien: de tests wissen reeksen en overschrijven deelnemers.
+if (Environment.GetEnvironmentVariable("NOTULIST_FAKE") != "1" ||
+    string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NOTULIST_CONFIG")) ||
+    string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NOTULIST_DATA")))
+{
+    Console.WriteLine("GESTOPT: zet eerst NOTULIST_FAKE=1, NOTULIST_CONFIG en NOTULIST_DATA (zie README, Bouwen). Zonder die drie " +
+                      "zouden de tests jouw eigen instellingen en vergaderingen wijzigen en echte AI-aanvragen sturen.");
+    return 2;
+}
 var dir = args[0];
 int fails = 0;
 void Check(bool ok, string what)
@@ -833,6 +842,38 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     var emptyStop = await Gemini.Generate("m", new JsonArray(Gemini.Text("x")));
     Gemini.FakeResponse = null;
     Check(se?.Contains("PROHIBITED_CONTENT") == true && emptyStop == "", "Gemini: geweigerd antwoord is een fout, leeg met STOP mag (stilte)");
+
+    // Uitleg of analyse van het model zelf (soms met het gesprek nog eens erachter): één keer opnieuw vragen
+    var meta = "The user wants a literal transcription of the audio.\nAudio segment analysis:\nAn: We beginnen eraan.\nAn: We beginnen eraan.";
+    Check(Util.CheckTranscript(meta, 20).Kind == "analyse" && Util.CheckTranscript("An: Hallo.\r\n\r\nFinal transcript:\r\nAn: Hallo.", 20).Kind == "analyse" &&
+          new[] { "An: The user wants a literal transcription.", "An: Het final transcript volgt morgen.", "The user wants a bigger button, zei hij." }
+              .All(x => Util.CheckTranscript(x, 20).Kind == "ok"),
+          "CheckTranscript: uitleg van het model herkend, een gesproken zin niet");
+    foreach (var stays in new[] { false, true })
+    {
+        int asks = 0, again = 0;
+        Gemini.FakeResponse = (_, parts) =>
+        {
+            if (!parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))) return null;
+            Interlocked.Increment(ref asks);
+            var second = parts.Any(p => p?["text"]?.GetValue<string>().Contains(Prompts.OnlyTranscript) == true);
+            if (second) Interlocked.Increment(ref again);
+            return (second && !stays ? "An: We beginnen eraan." : meta, "STOP");
+        };
+        var an = Recorded("Analyse " + (stays ? "blijft" : "weg"), 12, 12);
+        await Idle(an);
+        var liveOk = stays || an.Snapshot().Chunks.All(c => c.Status == "klaar" && !c.Text.Contains("user wants"));
+        int liveAsks = asks;
+        an.Finalize("samenvatting");
+        await Idle(an);
+        Gemini.FakeResponse = null;
+        var anMd = an.TranscriptMarkdown();
+        Check(liveOk && liveAsks > 0 && asks > liveAsks && again * 2 == asks &&
+              (stays ? anMd.Contains("*(onzeker)*") && anMd.Contains("eigen uitleg van de AI") && anMd.Contains("We beginnen eraan")
+                     : !anMd.Contains("user wants") && !anMd.Contains(Meeting.IncompleteMark) && anMd.Contains("We beginnen eraan")),
+              $"Analysetekst ({(stays ? "blijft: bewaard en als onzeker gemarkeerd" : "tweede antwoord goed: alleen de transcriptie")}): {asks} aanvragen, {again} opnieuw");
+        an.Close();
+    }
 
     // SAFETY: instelbare filters uit, andere modellen, stuk per stuk bij een geweigerd deel
     var sbody = JsonNode.Parse(Gemini.Body(new JsonArray(Gemini.Text("x")), 0, null, 100, false))!["safetySettings"]!.AsArray();

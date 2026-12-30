@@ -3,7 +3,8 @@
 Een nieuwe versie is pas uitgebracht als **alle stappen** hieronder gelukt zijn, de laatste inbegrepen.
 
 1. Versie verhogen in `Notulist/Notulist.csproj`, README bijwerken, committen en pushen.
-2. Kerntests: `dotnet run --project CoreTest -c Release` met `NOTULIST_FAKE=1` en `NOTULIST_NO_HARDWARE=1` → `ALLES OK`.
+2. Kerntests: `dotnet run --project CoreTest -c Release` met `NOTULIST_FAKE=1`, `NOTULIST_NO_HARDWARE=1` en eigen testmappen in
+   `NOTULIST_CONFIG` en `NOTULIST_DATA` (zonder die drie weigert de test te starten) → `ALLES OK`.
 3. Pakket bouwen: `installer\build.ps1` → `dist\Notulist-<versie>-win-x64.zip`.
 4. Pakket testen: uitpakken, testinstallatie met `install.ps1 -InstallDir <map> -NoShortcuts -NoKey -Start`,
    `docs/tests/r06_test.ps1` en de schermtests in `docs/tests` op de geïnstalleerde exe.

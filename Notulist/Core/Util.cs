@@ -524,7 +524,7 @@ public static partial class Util
     /// Transcriptie nakijken tegen de gemeten spraak (seconden aanhoudende klank, -1 = niet gemeten).
     /// Kind: "ok"; "stil" (leeg of [stilte] bij weinig spraak: geen fout); "leeg" (leeg antwoord terwijl er spraak was:
     /// mislukt); "weggelaten" (veel tekst bij zo goed als geen spraak: vermoedelijk verzonnen; de tekst komt in
-    /// Dropped); "ruis" ([stilte] bij aanhoudend geluid: gemarkeerd, geen waarschuwing); "verdacht" (meer woorden dan bij de spraak past, of een zin die steeds terugkomt: tekst blijft, met
+    /// Dropped); "analyse" (uitleg van het model zelf in de tekst: opnieuw vragen); "ruis" ([stilte] bij aanhoudend geluid: gemarkeerd, geen waarschuwing); "verdacht" (meer woorden dan bij de spraak past, of een zin die steeds terugkomt: tekst blijft, met
     /// waarschuwing). Een zin die vaker dan twee keer terugkomt (een AI in een lus), wordt daarna weggelaten.
     /// </summary>
     public static (string Text, string Kind, string? Why, string? Dropped) CheckTranscript(string text, double speech)
@@ -573,12 +573,27 @@ public static partial class Util
         // wordt, blijft bewaard (Dropped) zodat de gebruiker het terugvindt.
         if (known && speech < 0.5 && words > 20)
             return ("[stilte]", "weggelaten", $"{words} woorden bij {speech:0.0} s gemeten spraak", t);
+        if (HasAnalysis(t))
+            return (t, "analyse", "uitleg of analyse van het model in de tekst", null);
         if (known && words > 12 + speech * 6)
             return (t, "verdacht", $"{words} woorden bij {speech:0.0} s gemeten spraak", null);
         if (dropped > 0)
             return (t, "verdacht", $"{dropped} herhaalde zin(nen) weggelaten", null);
         return (t, "ok", null, null);
     }
+
+    static readonly Regex Analysis = new(
+        @"^[\s*#>_-]*(?:the user (?:wants|wanted|asks|asked|requests|requested|is asking)\b[^\n]*\btranscri|" +
+        @"(?:audio )?(?:segment|fragment) analysis[\s*_]*:|" +
+        @"(?:final|literal|verbatim) (?:transcript|transcription)[\s*_]*:[\s*_]*$)",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
+    /// <summary>
+    /// Uitleg van het model zelf ("The user wants a literal transcription…", "Audio segment analysis:"), soms gevolgd door
+    /// een tweede weergave van hetzelfde gesprek. Alleen aan het begin van een regel zonder sprekernaam: wat iemand in de
+    /// vergadering zegt ("Jan: The user wants…"), telt niet.
+    /// </summary>
+    public static bool HasAnalysis(string text) => Analysis.IsMatch(text.Replace("\r", ""));
 
     /// <summary>
     /// Brengt een transcriptie terug naar de vorm "Naam: tekst", één spreekbeurt per regel. Gemini wijkt daar soms van

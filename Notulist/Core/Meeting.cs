@@ -576,13 +576,19 @@ public class Meeting
                 var voices = Voices();
                 var t0 = DateTime.Now;
                 var tags = TagsOf(new[] { c });
-                var text = Gemini.Generate(Config.Str("live_model"),
+                string Ask(bool onlyTranscript) => Gemini.Generate(Config.Str("live_model"),
                     Prompts.TranscribeParts(wav, Participants, Glossary, voices, Context(seq),
-                                            labels: voices.Count > 0 || tags != null, channels: tags, ownName: OwnName),
+                                            labels: voices.Count > 0 || tags != null, channels: tags, ownName: OwnName,
+                                            onlyTranscript: onlyTranscript),
                     thinking: 0, timeoutSec: (int)Math.Round(_liveTimeout), maxTokens: 1024, attempts: 2, ct: _life.Token,
                     onRequest: () => { lock (_lock) { _liveCalls++; _liveAudio += c.Dur; } UsageChanged(); }).GetAwaiter().GetResult();
                 // tegen de gemeten spraak nakijken: leeg bij spraak = mislukt; leeg of veel tekst bij bijna geen spraak = stilte
-                var (chk, kind, why, _) = Util.CheckTranscript(text, c.Speech);
+                var (chk, kind, why, _) = Util.CheckTranscript(Ask(false), c.Speech);
+                if (kind == "analyse")      // uitleg van het model zelf in de tekst: nog één keer vragen
+                {
+                    Log.Write($"live #{seq}: {why} - nog één keer gevraagd");
+                    (chk, kind, why, _) = Util.CheckTranscript(Ask(true), c.Speech);
+                }
                 if (kind == "leeg") throw new AiException(why!);
                 if (why != null) Log.Write($"live #{seq}: {kind} ({why})");
                 bool late;
@@ -929,14 +935,24 @@ public class Meeting
             var wav = Util.WavBytes(Util.Normalize(ms.ToArray()));
             string txt, kind = "ok";
             var tags = TagsOf(g);
-            var (t, finish) = await WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
-                Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName),
+            Task<(string Text, string Finish)> Ask(bool onlyTranscript) => WithNetRetry(() => Gemini.GenerateFull(Config.Str("final_model"),
+                Prompts.TranscribeParts(wav, Participants, Glossary, voices, channels: tags, ownName: OwnName, onlyTranscript: onlyTranscript),
                 thinking: 1024, timeoutSec: 300, maxTokens: 32000,
                 onRequest: () => { lock (_lock) { _finalCalls++; _finalAudio += g.Sum(c => c.Dur); } UsageChanged(); }), "Transcriptie");
             // tegen de gemeten spraak nakijken: een leeg antwoord bij spraak is een mislukking; leeg of veel tekst bij
             // bijna geen spraak is stilte (een lange stilte na de laatste spreker is geen ontbrekend stuk)
             var speech = g.All(c => c.Speech >= 0) ? g.Sum(c => c.Speech) : -1;
+            var (t, finish) = await Ask(false);
             var (chk, ck, why, gone) = Util.CheckTranscript(t, speech);
+            if (ck == "analyse")
+            {
+                // uitleg of analyse van het model zelf, vaak met het gesprek nog eens erachter: één keer opnieuw vragen. Blijft
+                // het zo, dan gaat er niets weg: het deel wordt als onzeker gemarkeerd.
+                Log.Write($"eindtranscriptie {Util.FmtT(g[0].Start)}: {why} - nog één keer gevraagd");
+                (t, finish) = await Ask(true);
+                (chk, ck, why, gone) = Util.CheckTranscript(t, speech);
+                if (ck == "analyse") ck = "verdacht";
+            }
             if (ck == "leeg") throw new AiException("leeg antwoord voor een deel met spraak");
             if (why != null) Log.Write($"eindtranscriptie {Util.FmtT(g[0].Start)}: {ck} ({why})");
             // weggelaten tekst blijft zichtbaar als citaat (regels met ">" gaan niet mee naar het verslag)
@@ -1038,7 +1054,7 @@ public class Meeting
         Count("ontbreekt", "zonder tekst (verwerking mislukt)");
         Count("afgekapt", "afgekapt");
         Count("geweigerd", "deels geweigerd door de veiligheidsfilter van Gemini (daar staat de live-tekst)");
-        Count("verdacht", "onzeker (meer tekst dan bij de gemeten spraak past, of herhaalde zinnen; controleer de opname)");
+        Count("verdacht", "onzeker (meer tekst dan bij de gemeten spraak past, herhaalde zinnen of eigen uitleg van de AI; controleer de opname)");
         if (issues.Count > 0)
             md.Append($"{IncompleteMark} de transcriptie is onvolledig of onzeker: {string.Join("; ", issues)}. Kies Opnieuw transcriberen om het nog eens te proberen.\n\n");
         // tekst die de AI bij bijna-stilte gaf, is weggelaten: zichtbaar voor de lezer, maar niet in de opdracht voor het verslag

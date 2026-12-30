@@ -26,6 +26,16 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## 2.16.4: analysetekst van Gemini weren
+
+- Gemini geeft soms eerst een Engelse uitleg ("The user wants a literal transcription…", "Audio segment analysis:"), soms met
+  het gesprek nog eens erachter. Notulist herkent dat (`Util.HasAnalysis`) en vraagt dat stuk één keer opnieuw, met een
+  uitdrukkelijke opdracht. Dat geldt voor de live-tekst en de eindtranscriptie.
+- Blijft het zo, dan gaat er geen tekst weg: het deel staat als *(onzeker)* in de transcriptie, met een Let op-regel.
+- Wat iemand in de vergadering zegt, telt niet als uitleg: alleen regels zonder sprekernaam worden nagekeken.
+- `CoreTest` weigert te starten zonder `NOTULIST_FAKE=1`, `NOTULIST_CONFIG` en `NOTULIST_DATA`, zodat de tests nooit op de
+  eigen instellingen en vergaderingen draaien.
+
 ## 2.16.3: ander model als Gemini weigert
 
 - gemini-3.8-flash heeft strengere ingebouwde controles dan 3.6-flash. Die slaan soms aan bij gewone vergaderingen

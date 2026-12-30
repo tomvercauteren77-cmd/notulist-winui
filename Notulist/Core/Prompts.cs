@@ -56,9 +56,12 @@ public static class Prompts
         return string.Join("\n", runs.Select(r => $"[{T(r.Start)}–{T(r.End)}] {Name(r.Tag)}"));
     }
 
+    /// <summary>Extra bij de tweede poging, als het eerste antwoord uitleg of analyse van het model zelf bevatte.</summary>
+    public const string OnlyTranscript = "Geef alleen de uiteindelijke letterlijke transcriptie, één keer. Geen analyse, uitleg, inleiding of tweede weergave.";
+
     public static JsonArray TranscribeParts(byte[] wav, string participants, string glossary,
                                             IReadOnlyDictionary<string, byte[]> voices, string context = "", bool labels = true,
-                                            string? channels = null, string ownName = "")
+                                            string? channels = null, string ownName = "", bool onlyTranscript = false)
     {
         string task;
         var own = ownName.Trim() != "" ? ownName.Trim() : "de gebruiker";
@@ -109,7 +112,7 @@ public static class Prompts
                 parts.Add(Gemini.Audio(v));
             }
         }
-        parts.Add(Gemini.Text(task));
+        parts.Add(Gemini.Text(onlyTranscript ? task + "\n\n" + OnlyTranscript : task));
         parts.Add(Gemini.Text("FRAGMENT:"));
         parts.Add(Gemini.Audio(wav));
         return parts;
