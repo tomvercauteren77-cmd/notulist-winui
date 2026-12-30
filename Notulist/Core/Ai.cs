@@ -13,7 +13,7 @@ public class AiException(string message, bool transient = false, bool setup = fa
 {
     /// <summary>
     /// Gemini weigerde het antwoord (veiligheidsfilter: SAFETY, PROHIBITED_CONTENT, BLOCKLIST, SPII, of de vraag zelf
-    /// geblokkeerd). Niet tijdelijk: opnieuw proberen met een hogere temperatuur of een kleiner stuk helpt soms.
+    /// geblokkeerd). Niet tijdelijk: een ander model of een kleiner stuk helpt soms.
     /// </summary>
     public bool Blocked { get; } = blocked;
 
@@ -212,8 +212,6 @@ public static class Gemini
 
     /// <summary>Alleen voor tests (testmodus): eigen antwoord per aanvraag (tekst, finishReason), of null voor het gewone.</summary>
     public static Func<string, JsonArray, (string Text, string Finish)?>? FakeResponse;
-    /// <summary>Alleen voor tests: de temperatuur van de laatste aanvraag met <see cref="FakeResponse"/>.</summary>
-    public static double LastFakeTemperature;
     /// <summary>Aantal aanvragen dat echt vertrok (ook in testmodus); niet geteld: wat de gedeelde pauze tegenhield.</summary>
     public static int Requests;
 
@@ -228,33 +226,42 @@ public static class Gemini
                                               CancellationToken ct = default, bool json = false, string? fake = null, Action? onRequest = null) =>
         (await GenerateFull(model, parts, temperature, thinking, timeoutSec, maxTokens, attempts, ct, json, fake, onRequest)).Text;
 
-    /// <summary>Begin van de melding als de vraag zelf geweigerd werd: dan helpt een andere temperatuur niet.</summary>
-    const string PromptBlocked = "Gemini weigerde de vraag";
-
-    /// <summary>Temperaturen voor een nieuwe poging nadat de veiligheidsfilter van Gemini een antwoord weigerde.</summary>
-    public static readonly double[] BlockedRetryTemperatures = { 0.5, 0.9 };
+    /// <summary>
+    /// Modellen die het overnemen als het gekozen model weigert. gemini-3.8-flash heeft strengere ingebouwde controles dan
+    /// 3.6-flash; die staan los van safetySettings en slaan soms aan bij gewone vergaderingen (SAFETY of OTHER, zonder
+    /// categorie). Google raadt dan deze twee aan: https://discuss.ai.google.dev/t/197487
+    /// </summary>
+    public static readonly string[] FallbackModels = { "gemini-3.6-flash", "gemini-3.5-flash-lite" };
 
     /// <summary>
-    /// Als <see cref="Generate"/>, met de finishReason (STOP, MAX_TOKENS, ...). Weigert de veiligheidsfilter het antwoord,
-    /// dan volgen nog twee pogingen met een hogere temperatuur: de filter beoordeelt het gegenereerde antwoord, en een
-    /// andere formulering komt er vaak wel door. Lukt dat niet: een AiException met Blocked.
+    /// Als <see cref="Generate"/>, met de finishReason (STOP, MAX_TOKENS, ...). Weigert het model (veiligheidsfilter), dan
+    /// gaat dezelfde opdracht naar <see cref="FallbackModels"/>. Weigeren ze allemaal: een AiException met Blocked.
     /// </summary>
     public static async Task<(string Text, string Finish)> GenerateFull(string model, JsonArray parts, double temperature = 0, int? thinking = null,
                                               int timeoutSec = 240, int maxTokens = 8192, int attempts = 4,
                                               CancellationToken ct = default, bool json = false, string? fake = null, Action? onRequest = null)
     {
-        for (int i = 0; ; i++)
+        AiException refused;
+        try
         {
+            return await GenerateOnce(model, parts, temperature, thinking, timeoutSec, maxTokens, attempts, ct, json, fake, onRequest);
+        }
+        catch (AiException e) when (e.Blocked) { refused = e; }
+        foreach (var other in FallbackModels.Where(m => m != model))
+        {
+            Log.Write($"{model}: {refused.Message} - zelfde opdracht naar {other}");
             try
             {
-                return await GenerateOnce(model, parts, temperature, thinking, timeoutSec, maxTokens, attempts, ct, json, fake, onRequest);
+                // flash-lite aanvaardt thinkingBudget 0 niet (HTTP 400); de live-tekst stuurt 0
+                var think = thinking == 0 && other.EndsWith("-lite") ? 128 : thinking;
+                var r = await GenerateOnce(other, parts, temperature, think, timeoutSec, maxTokens, attempts, ct, json, fake, onRequest);
+                Log.Write($"{other}: gelukt nadat {model} weigerde");
+                return r;
             }
-            catch (AiException e) when (e.Blocked && i < BlockedRetryTemperatures.Length && !e.Message.StartsWith(PromptBlocked))
-            {
-                temperature = Math.Max(temperature, BlockedRetryTemperatures[i]);
-                Log.Write($"{model}: {e.Message} - nieuwe poging met temperatuur {temperature:0.0}");
-            }
+            // weigert ook, bestaat niet (meer) of aanvaardt de opdracht niet: het volgende. Netwerk, quotum en sleutel gaan gewoon naar de aanroeper.
+            catch (AiException e) when (e.Blocked || AiException.ModelGone(e) || !e.Transient && !e.Setup) { Log.Write($"{other}: {e.Message}"); }
         }
+        throw refused;
     }
 
     /// <summary>
@@ -303,10 +310,7 @@ public static class Gemini
             if (FakeBadKey) throw new AiException("HTTP 400: API key not valid (testmodus)", setup: true);
             Breaker.Success(Service, ticket);
             if (FakeResponse?.Invoke(model, parts) is { } r)
-            {
-                LastFakeTemperature = temperature;
                 return Finish(model, r.Text, r.Finish);
-            }
             if (fake != null) return (fake, "STOP");
             return (parts.Any(p => p is JsonObject o && o.ContainsKey("inlineData"))
                 ? "Onbekend: (testmodus) tekst."
@@ -374,7 +378,7 @@ public static class Gemini
                 var data = JsonNode.Parse(txt)!;
                 // de vraag zelf geblokkeerd (promptFeedback.blockReason): geen kandidaat
                 if (data["promptFeedback"]?["blockReason"]?.GetValue<string>() is { Length: > 0 } br)
-                    throw new AiException($"{PromptBlocked} (veiligheidsfilter, blockReason {br})", blocked: true);
+                    throw new AiException($"Gemini weigerde de vraag (veiligheidsfilter, blockReason {br})", blocked: true);
                 var cand = data["candidates"]?[0]
                            ?? throw new AiException($"Geen antwoord van {model}: {Trunc(data["promptFeedback"]?.ToJsonString() ?? txt, 300)}");
                 var sb = new StringBuilder();
@@ -398,8 +402,8 @@ public static class Gemini
 
     /// <summary>
     /// Antwoord nakijken: STOP is in orde (ook zonder tekst: een stil stuk), MAX_TOKENS geeft de afgekapte tekst terug,
-    /// een weigering van de veiligheidsfilter (SAFETY, PROHIBITED_CONTENT, BLOCKLIST, SPII, RECITATION) is een fout met Blocked,
-    /// elke andere reden (OTHER, ...) een gewone fout: daar ontbreekt tekst.
+    /// een weigering van de veiligheidsfilter (SAFETY, PROHIBITED_CONTENT, BLOCKLIST, SPII, RECITATION, OTHER) is een fout met Blocked,
+    /// elke andere reden een gewone fout: daar ontbreekt tekst.
     /// </summary>
     static (string Text, string Finish) Finish(string model, string text, string finish)
     {
@@ -414,7 +418,7 @@ public static class Gemini
             Log.Write($"{model}: antwoord afgekapt (MAX_TOKENS), herhalingen verwijderd");
             return (Util.Dedupe(text), finish);
         }
-        if (finish is "SAFETY" or "PROHIBITED_CONTENT" or "BLOCKLIST" or "SPII" or "RECITATION" or "IMAGE_SAFETY")
+        if (finish is "SAFETY" or "PROHIBITED_CONTENT" or "BLOCKLIST" or "SPII" or "RECITATION" or "IMAGE_SAFETY" or "OTHER")
             throw new AiException($"Gemini weigerde het antwoord (veiligheidsfilter, finishReason {finish})" +
                                   (text == "" ? "" : $"; {text.Length} tekens ontvangen"), blocked: true);
         if (finish != "STOP")

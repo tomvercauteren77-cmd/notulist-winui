@@ -679,7 +679,7 @@ Config.Set("network_wait_seconds", 20);
 {
     var fake = "AIza" + new string('x', 30);
     Log.Write("test fout ?key=" + fake + " en sk-ant-" + new string('y', 20));
-    var tail = File.ReadAllLines(Log.FilePath).Last();
+    var tail = LogLines().Last();
     Check(!tail.Contains("xxxxxxxx") && !tail.Contains("yyyyyyyy") && tail.Contains("[sleutel verborgen]"), "Logboek: sleutelachtige tekst verborgen");
 }
 
@@ -807,7 +807,7 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
         ? Interlocked.Increment(ref call) switch
           {
               1 => ("An: begin van een lang deel", "MAX_TOKENS"),
-              2 => ("", "OTHER"),
+              2 => ("", "MALFORMED_RESPONSE"),
               _ => ("Ben: gewoon deel.", "STOP"),
           }
         : null;
@@ -834,24 +834,30 @@ Console.WriteLine("\n5h. Review: levenscyclus, gegevensbehoud, volledigheid, quo
     Gemini.FakeResponse = null;
     Check(se?.Contains("PROHIBITED_CONTENT") == true && emptyStop == "", "Gemini: geweigerd antwoord is een fout, leeg met STOP mag (stilte)");
 
-    // SAFETY: veiligheidsinstellingen uit, nieuwe poging met hogere temperatuur, stuk per stuk bij een geweigerd deel
+    // SAFETY: instelbare filters uit, andere modellen, stuk per stuk bij een geweigerd deel
     var sbody = JsonNode.Parse(Gemini.Body(new JsonArray(Gemini.Text("x")), 0, null, 100, false))!["safetySettings"]!.AsArray();
     Check(sbody.Count == 5 && sbody.All(s => s!["threshold"]!.GetValue<string>() == "OFF") &&
           sbody.Any(s => s!["category"]!.GetValue<string>() == "HARM_CATEGORY_SEXUALLY_EXPLICIT") &&
           !Gemini.Body(new JsonArray(Gemini.Text("x")), 0, null, 100, false, safety: false).Contains("safetySettings"),
           "Gemini: alle instelbare veiligheidsfilters uit in elke aanvraag");
-    int sc = 0;
-    Gemini.FakeResponse = (_, _) => Interlocked.Increment(ref sc) <= 2 ? ("", "SAFETY") : ("An: gelukt.", "STOP");
-    var sok = await Gemini.Generate("m", new JsonArray(Gemini.Text("x")));
-    var stemp = Gemini.LastFakeTemperature;
-    sc = 0;
-    Gemini.FakeResponse = (_, _) => { Interlocked.Increment(ref sc); return ("", "SAFETY"); };
-    AiException? sblk = null;
-    try { await Gemini.Generate("m", new JsonArray(Gemini.Text("x"))); } catch (AiException e) { sblk = e; }
-    Gemini.FakeResponse = null;
-    Check(sok == "An: gelukt." && stemp == 0.9 && sc == 3 && sblk is { Blocked: true } && sblk.Message.Contains("veiligheidsfilter") &&
-          !AiException.IsTransient(sblk) && !AiException.IsSetup(sblk),
-          $"Gemini SAFETY: twee nieuwe pogingen met hogere temperatuur ({stemp}), daarna een duidelijke fout ({sc} aanvragen)");
+    async Task<(string Out, string Models, bool Blocked)> Refusing(string model, Func<string, (string, string)> answer)
+    {
+        var asked = new List<string>();
+        Gemini.FakeResponse = (md, _) => { asked.Add(md); return answer(md); };
+        try { return (await Gemini.Generate(model, new JsonArray(Gemini.Text("x"))), string.Join(",", asked), false); }
+        catch (AiException e) { return (e.Message, string.Join(",", asked), e.Blocked && !e.Transient && !e.Setup); }
+        finally { Gemini.FakeResponse = null; }
+    }
+    var f1 = await Refusing("gemini-3.8-flash", md => md == "gemini-3.8-flash" ? ("", "SAFETY") : ("An: gelukt.", "STOP"));
+    var f2 = await Refusing("gemini-3.8-flash", md => md == "gemini-3.5-flash-lite" ? ("An: gelukt.", "STOP") : ("", "OTHER"));
+    var f3 = await Refusing("gemini-3.8-flash", _ => ("", "SAFETY"));
+    var f4 = await Refusing("gemini-3.6-flash", _ => ("", "SAFETY"));
+    var f5 = await Refusing("gemini-3.8-flash", _ => ("An: ok.", "STOP"));
+    Check(f1 is ("An: gelukt.", "gemini-3.8-flash,gemini-3.6-flash", false) &&
+          f2 is ("An: gelukt.", "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite", false) &&
+          f3 is (_, "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite", true) && f3.Out.Contains("veiligheidsfilter") &&
+          f4 is (_, "gemini-3.6-flash,gemini-3.5-flash-lite", true) && f5.Models == "gemini-3.8-flash",
+          $"Gemini weigert: zelfde opdracht naar de andere modellen, pas daarna een fout ({f1.Models} | {f2.Models} | {f3.Models} | {f4.Models})");
 
     Config.Set("final_group_seconds", 60);
     var sm = Recorded("Veiligheidsfilter", 18, 12);
@@ -1836,7 +1842,7 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     var bm = new Meeting("Live achter", "An", "", null, false);
     for (int i = 0; i < 6; i++) bm.AddChunk(i, i * 6, Talk(6), false, null, 6.0);
     for (int i = 0; i < 200 && bm.Snapshot().Chunks.Any(c => c.Status != "klaar"); i++) await Task.Delay(100);
-    var order = File.ReadAllLines(Log.FilePath).Select(l => System.Text.RegularExpressions.Regex.Match(l, @"live #(\d+) \(.*live-achter\)"))
+    var order = LogLines().Select(l => System.Text.RegularExpressions.Regex.Match(l, @"live #(\d+) \(.*live-achter\)"))
         .Where(x => x.Success).Select(x => int.Parse(x.Groups[1].Value)).ToList();
     Check(order.Count == 6 && order[0] == 0 && order[1] == 5 && bm.Snapshot().Chunks.All(c => c.Status == "klaar"),
           "Live achter: eerst het nieuwste stuk, de oudere daarna (volgorde " + string.Join(",", order) + ")");
@@ -1883,8 +1889,8 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
           nls.Chunks.All(c => c.Status == "klaar" && c.Replaced) && usage.LiveCalls == 0 && usage.FinalCalls > 0 && Math.Abs(usage.FinalAudio - 18) < 0.5 &&
           File.ReadAllText(nl.TranscriptPath).Contains("alles in één keer"),
           $"Zonder live-transcriptie: geen live-aanvragen, na het stoppen één eindtranscriptie (live {usage.LiveCalls}, eind {usage.FinalCalls}, {usage.FinalAudio:0} s)");
-    Check(File.ReadAllLines(Log.FilePath).Any(l => l.Contains("eind: Eindtranscriptie: 1/1 delen klaar")) &&
-          File.ReadAllLines(Log.FilePath).Any(l => l.Contains("verbruik: live 0 aanvragen") && l.Contains("zonder live-transcriptie")),
+    Check(LogLines().Any(l => l.Contains("eind: Eindtranscriptie: 1/1 delen klaar")) &&
+          LogLines().Any(l => l.Contains("verbruik: live 0 aanvragen") && l.Contains("zonder live-transcriptie")),
           "Eindvoortgang in delen, verbruik per fase in het logboek");
     nl.Close();
     var nlo = Meeting.Open(nl.Dir);
@@ -1925,7 +1931,7 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     await IdleP(fl);
     fl.Finalize(null);
     await IdleP(fl);
-    Check(File.ReadAllLines(Log.FilePath).Any(l => l.Contains("delen klaar, 2 mislukt (daar komt de live-tekst)")),
+    Check(LogLines().Any(l => l.Contains("delen klaar, 2 mislukt (daar komt de live-tekst)")),
           "Eindvoortgang toont het aantal mislukte delen");
     fl.Close();
     Gemini.FakeResponse = null;
@@ -1996,3 +2002,11 @@ Environment.SetEnvironmentVariable("NOTULIST_FAKE", fakeWas5i);
 
 Console.WriteLine(fails == 0 ? "\nALLES OK" : $"\n{fails} FOUT(EN)");
 return fails;
+
+// logboek lezen terwijl de app er nog in schrijft (File.ReadAllLines eist dat niemand schrijft)
+static string[] LogLines()
+{
+    using var fs = new FileStream(Log.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    using var r = new StreamReader(fs);
+    return r.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
+}

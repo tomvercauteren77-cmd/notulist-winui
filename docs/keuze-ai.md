@@ -73,3 +73,11 @@ Bronnen: [Speech to text](https://developers.openai.com/api/docs/guides/speech-t
 [gpt-4o-transcribe-diarize](https://developers.openai.com/api/docs/models/gpt-4o-transcribe-diarize).
 Voor het schrijven: [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create/),
 [modellen](https://developers.openai.com/api/docs/models).
+
+## Terugvalmodellen als Gemini weigert (30 december 2026)
+
+`gemini-3.8-flash` blijft het standaardmodel, maar weigert soms gewone vergaderaudio (`SAFETY` of `OTHER`, zonder
+categorie). Volgens Google komt dat door ingebouwde controles die strenger zijn dan bij 3.6-flash en die niet met
+`safetySettings` uit te zetten zijn ([forum van Google](https://discuss.ai.google.dev/t/197487)). Notulist stuurt een
+geweigerde opdracht daarom naar `gemini-3.6-flash` en daarna naar `gemini-3.5-flash-lite`, met dezelfde sleutel en
+dezelfde dienst. Let op: 3.5-flash-lite aanvaardt `thinkingBudget: 0` niet (HTTP 400).

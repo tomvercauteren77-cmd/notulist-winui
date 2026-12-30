@@ -26,6 +26,14 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
+## Na 2.16.2 (nog niet uitgebracht): ander model als Gemini weigert
+
+- gemini-3.8-flash heeft strengere ingebouwde controles dan 3.6-flash. Die slaan soms aan bij gewone vergaderingen
+  (SAFETY of OTHER, zonder categorie) en luisteren niet naar `safetySettings`. Dezelfde opdracht gaat dan naar
+  `gemini-3.6-flash` en zo nodig naar `gemini-3.5-flash-lite` (`Gemini.FallbackModels`), zoals Google aanraadt.
+- Dat vervangt de nieuwe pogingen met een hogere temperatuur uit 2.16.2: die gingen weer naar hetzelfde model.
+- Weigeren alle modellen, dan blijft de aanpak van 2.16.2: stuk per stuk, en de live-tekst waar het niet lukt.
+
 ## 2.16.2: Gemini-veiligheidsfilter (finishReason SAFETY)
 
 - Elke Gemini-aanvraag zet de instelbare veiligheidsfilters uit; vergaderingen over gevoelige zaken (geweld, misbruik,
