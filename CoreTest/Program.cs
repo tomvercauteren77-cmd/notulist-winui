@@ -1842,11 +1842,11 @@ Console.WriteLine("\n5i. Praktijktest: stilte, achtergrondgeluid, verzonnen teks
     var bm = new Meeting("Live achter", "An", "", null, false);
     for (int i = 0; i < 6; i++) bm.AddChunk(i, i * 6, Talk(6), false, null, 6.0);
     for (int i = 0; i < 200 && bm.Snapshot().Chunks.Any(c => c.Status != "klaar"); i++) await Task.Delay(100);
+    await Task.Delay(500);                                 // de logregel komt net na de status "klaar"
     var order = LogLines().Select(l => System.Text.RegularExpressions.Regex.Match(l, @"live #(\d+) \(.*live-achter\)"))
         .Where(x => x.Success).Select(x => int.Parse(x.Groups[1].Value)).ToList();
     Check(order.Count == 6 && order[0] == 0 && order[1] == 5 && bm.Snapshot().Chunks.All(c => c.Status == "klaar"),
           "Live achter: eerst het nieuwste stuk, de oudere daarna (volgorde " + string.Join(",", order) + ")");
-    await Task.Delay(500);
     var bmInfo = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(bm.Dir, "info.json")))!;
     Check(bmInfo["verbruik"]?["live_aanvragen"]?.GetValue<int>() >= 5,
           "Verbruik wordt tijdens de opname tussendoor bewaard (overleeft een crash): " + bmInfo["verbruik"]?.ToJsonString());
