@@ -26,7 +26,7 @@ in de lijst, maar staat niet bij aanwezig of afwezig in het verslag; handig als 
 vergaderingen. Bewaard in `not_expected` in de instellingen tot je het terug omdraait; iemand toch aanvinken als
 aanwezig heft het ook op.
 
-## Na 2.16.2 (nog niet uitgebracht): ander model als Gemini weigert
+## 2.16.3: ander model als Gemini weigert
 
 - gemini-3.8-flash heeft strengere ingebouwde controles dan 3.6-flash. Die slaan soms aan bij gewone vergaderingen
   (SAFETY of OTHER, zonder categorie) en luisteren niet naar `safetySettings`. Dezelfde opdracht gaat dan naar
